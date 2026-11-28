@@ -3,7 +3,8 @@ set -euo pipefail
 # PROVISIONAL check of the ReleaseAppStore configuration (ADR 0016; entitlements from proposed ADR 0015).
 # Builds the configuration unsigned, then asserts bundle id, entitlement keys, hardened runtime and Info.plist keys.
 # An unsigned build embeds no entitlements, so the entitlements file is read from CODE_SIGN_ENTITLEMENTS.
-# Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines.
+# Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines,
+# and that the mac build lane exports with manual signing and does not read App Store Connect variables.
 # Signing and App Store validation are NOT checked here (owner-only). A separate notarization is not a step of this check.
 EXPECTED_BUNDLE_ID="io.gamov.cueglass"
 EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
@@ -72,6 +73,34 @@ check_fastfile_shared_values() {
   echo "ok: rejected undefined SharedValues constant"
 }
 
+# The mac build lane must export with manual signing and must not read the API key.
+# A copy of the Fastfile with the provisioningProfiles entry removed must fail first.
+check_fastfile_manual_signing() {
+  local repo_root="$1" dir="$2" bad rc
+  bad="$dir/no-profiles.Fastfile"
+  mkdir -p "$dir"
+  grep -v 'provisioningProfiles' "$repo_root/fastlane/Fastfile" >"$bad"
+  if cmp -s "$repo_root/fastlane/Fastfile" "$bad"; then
+    fail "could not remove the provisioningProfiles entry — the negative Fastfile matches the real one"
+    return 1
+  fi
+  echo "check: Fastfile build lane without provisioningProfiles (expect rejection)"
+  rc=0
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$bad" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "negative case 'missing provisioningProfiles' was accepted; the manual signing check is broken"
+    return 1
+  fi
+  if [[ "$rc" -ne 1 ]]; then
+    fail "manual signing check exited $rc on the negative Fastfile — expected 1 for a missing provisioningProfiles entry"
+    return 1
+  fi
+  echo "ok: rejected Fastfile whose build lane has no provisioningProfiles entry"
+  echo "check: real Fastfile build lane (expect acceptance)"
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$repo_root/fastlane/Fastfile" \
+    || { fail "fastlane/Fastfile build lane is missing manual signing export options — see scripts/check-fastfile-manual-signing.rb"; return 1; }
+}
+
 main() {
   local repo_root products app entitlements plist
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -88,6 +117,7 @@ main() {
   echo "ok: entitlements are exactly the three provisional keys"
   negative_cases "$repo_root/.build/app-store-config-negative" "$entitlements"
   check_fastfile_shared_values "$repo_root" "$repo_root/.build/app-store-config-negative"
+  check_fastfile_manual_signing "$repo_root" "$repo_root/.build/app-store-config-negative"
 
   xcodebuild -project CueFlow.xcodeproj -scheme CueFlow -configuration ReleaseAppStore \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/AppStore \
