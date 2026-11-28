@@ -3,7 +3,9 @@ set -euo pipefail
 # PROVISIONAL check of the ReleaseAppStore configuration (ADR 0016; entitlements from proposed ADR 0015).
 # Builds the configuration unsigned, then asserts bundle id, entitlement keys, hardened runtime and Info.plist keys.
 # An unsigned build embeds no entitlements, so the entitlements file is read from CODE_SIGN_ENTITLEMENTS.
-# Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines.
+# Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines,
+# and that the mac build lane exports with manual signing, names a profile,
+# and does not read App Store Connect variables. Comments do not count.
 # Signing and App Store validation are NOT checked here (owner-only). A separate notarization is not a step of this check.
 EXPECTED_BUNDLE_ID="io.gamov.cueglass"
 EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
@@ -72,6 +74,236 @@ check_fastfile_shared_values() {
   echo "ok: rejected undefined SharedValues constant"
 }
 
+# Exit 1 counts only when stderr names the missing or invalid element.
+# A syntax error in the checker also exits 1 and must not satisfy a rejecting case.
+reject_manual_signing_copy() {
+  local dir="$1" label="$2" file="$3" reason="$4"
+  local err rc
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect rejection naming: ${reason})"
+  rc=0
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "negative case '${label}' was accepted; the manual signing check is broken"
+    return 1
+  fi
+  if [[ "$rc" -ne 1 ]]; then
+    fail "manual signing check exited ${rc} on '${label}' — expected 1 (${reason})"
+    return 1
+  fi
+  if ! grep -F -q -- "$reason" "$err"; then
+    fail "negative case '${label}' exited 1 but stderr does not name '${reason}'"
+    return 1
+  fi
+  echo "ok: rejected ${label}"
+}
+
+# Failure names this case and the checker's own stderr. The string-profile copy
+# is the real Fastfile with only the profile value changed, so another mutation
+# of that file fails here; the reason is the checker's text, not this label.
+accept_manual_signing_copy() {
+  local dir="$1" label="$2" file="$3"
+  local err rc
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect acceptance)"
+  rc=0
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    fail "accept case '${label}' failed (exit ${rc}): $(<"$err")"
+    return 1
+  fi
+  echo "ok: accepted ${label}"
+}
+
+write_manual_signing_copies() {
+  local real="$1" dir="$2" rc
+  rc=0
+  ruby - "$real" "$dir" <<'RUBY' || rc=$?
+real_path, dir = ARGV
+real = File.read(real_path)
+needle = "APP_STORE_BUNDLE_IDENTIFIER => app_store_provisioning_profile_name"
+unless real.include?(needle)
+  warn "mutation needle missing from #{real_path} — the profile value is no longer the helper call"
+  exit 2
+end
+File.write(File.join(dir, "nil-profile.Fastfile"), real.sub(needle, "APP_STORE_BUNDLE_IDENTIFIER => nil"))
+File.write(File.join(dir, "empty-profile.Fastfile"), real.sub(needle, 'APP_STORE_BUNDLE_IDENTIFIER => ""'))
+File.write(
+  File.join(dir, "string-profile.Fastfile"),
+  real.sub(needle, 'APP_STORE_BUNDLE_IDENTIFIER => "CueGlass Mac App Store"')
+)
+helper = /^def app_store_provisioning_profile_name\b.*?^end\n/m
+unless real.match?(helper)
+  warn "could not find def app_store_provisioning_profile_name to delete"
+  exit 2
+end
+File.write(File.join(dir, "no-helper.Fastfile"), real.sub(helper, ""))
+anchor = "    )\n  end\n\n  desc \"Build, then upload the package to TestFlight\""
+insert = "    )\n    app_store_connect_api_key(key_id: ENV[\"X\"], issuer_id: \"i\", key_filepath: \"/tmp/k.p8\")\n  end\n\n  desc \"Build, then upload the package to TestFlight\""
+unless real.include?(anchor)
+  warn "could not find the build lane end to insert app_store_connect_api_key"
+  exit 2
+end
+File.write(File.join(dir, "api-key.Fastfile"), real.sub(anchor, insert))
+
+def comment_export_options(source)
+  lines = source.lines
+  start = lines.index { |line| line.include?("export_options:") }
+  unless start
+    warn "could not find export_options to comment out"
+    exit 2
+  end
+  finish = (start + 1...lines.length).find { |index| lines[index].match?(/^\s*\}\s*$/) }
+  unless finish
+    warn "could not find the export_options closing brace"
+    exit 2
+  end
+  (start..finish).each { |index| lines[index] = lines[index].sub(/^(\s*)/, "\\1# ") }
+  commented = lines.join
+  if commented.lines.any? { |line| line.include?("signingStyle") && !line.lstrip.start_with?("#") }
+    warn "commented export_options still has a live signingStyle line"
+    exit 2
+  end
+  commented
+end
+
+File.write(File.join(dir, "comment-export-options.Fastfile"), comment_export_options(real))
+
+profile_line = real.lines.find { |line| line.include?("provisioningProfiles") }
+unless profile_line
+  warn "could not find the provisioningProfiles line to comment out"
+  exit 2
+end
+File.write(
+  File.join(dir, "comment-profiles.Fastfile"),
+  real.sub(profile_line, profile_line.sub(/^(\s*)/, "\\1# "))
+)
+
+beta_credentials = /^(\s*)app_store_connect_credentials\s*$/
+unless real.match?(beta_credentials)
+  warn "could not find app_store_connect_credentials to comment out"
+  exit 2
+end
+File.write(
+  File.join(dir, "comment-beta-credentials.Fastfile"),
+  real.sub(beta_credentials, "\\1# app_store_connect_credentials")
+)
+
+File.write(
+  File.join(dir, "comment-xcargs.Fastfile"),
+  real.sub("lane :build do\n", "lane :build do\n    # No xcargs here.\n")
+)
+
+signing_style = '"signingStyle" => "manual",'
+unless real.include?(signing_style)
+  warn "could not find the signingStyle manual line"
+  exit 2
+end
+File.write(
+  File.join(dir, "hash-in-string.Fastfile"),
+  real.sub(signing_style, '"lane_note" => "keep # token", "signingStyle" => "manual",')
+)
+
+constant_line = 'DEFAULT_APP_STORE_PROVISIONING_PROFILE = "CueGlass Mac App Store"'
+unless real.include?(constant_line)
+  warn "could not find DEFAULT_APP_STORE_PROVISIONING_PROFILE to empty"
+  exit 2
+end
+File.write(
+  File.join(dir, "empty-constant.Fastfile"),
+  real.sub(constant_line, 'DEFAULT_APP_STORE_PROVISIONING_PROFILE = ""')
+)
+
+File.write(
+  File.join(dir, "helper-nil.Fastfile"),
+  real.sub(helper, "def app_store_provisioning_profile_name\n  nil\nend\n")
+)
+File.write(
+  File.join(dir, "helper-comment.Fastfile"),
+  real.sub(helper, "def app_store_provisioning_profile_name\n  nil # DEFAULT_APP_STORE_PROVISIONING_PROFILE\nend\n")
+)
+File.write(
+  File.join(dir, "constant-trailing-comment.Fastfile"),
+  real.sub(constant_line, "#{constant_line} # documented default")
+)
+RUBY
+  if [[ "$rc" -ne 0 ]]; then
+    fail "could not build the negative Fastfile copies under ${dir} (ruby exited ${rc})"
+    return 1
+  fi
+}
+
+# The mac build lane must export with manual signing and must not read the API key.
+# Comments do not count. Reject missing, nil, and empty profile values, a deleted
+# profile helper, a helper that does not reference the default profile constant,
+# an empty default profile constant, an API key call on the build lane, commented-out
+# export options, a commented-out profile entry, commented-out beta credentials,
+# and the pre-change Fastfile. A comment that only names the default profile
+# constant does not satisfy the helper. Accept a marker word inside a comment,
+# a # inside a string literal, a trailing comment on the profile constant,
+# a non-empty profile string, and the real Fastfile.
+check_fastfile_manual_signing() {
+  local repo_root="$1" dir="$2" real bad hist rc err copy
+  real="$repo_root/fastlane/Fastfile"
+  mkdir -p "$dir"
+  if ! grep -q 'provisioningProfiles' "$real"; then
+    err="$dir/real-no-profiles.err"
+    rc=0
+    bundle exec ruby scripts/check-fastfile-manual-signing.rb "$real" >"$dir/real-no-profiles.out" 2>"$err" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      fail "the real Fastfile has no provisioningProfiles entry, and the checker accepted it"
+      return 1
+    fi
+    if ! grep -F -q 'provisioningProfiles' "$err"; then
+      fail "the real Fastfile has no provisioningProfiles entry; the checker exited ${rc} but stderr does not name provisioningProfiles"
+      return 1
+    fi
+    fail "the real Fastfile has no provisioningProfiles entry; the checker's own rejection is the result"
+    return 1
+  fi
+  bad="$dir/no-profiles.Fastfile"
+  grep -v 'provisioningProfiles' "$real" >"$bad"
+  if cmp -s "$real" "$bad"; then
+    fail "could not remove the provisioningProfiles entry — the negative Fastfile matches the real one"
+    return 1
+  fi
+  reject_manual_signing_copy "$dir" "no-profiles" "$bad" "no provisioningProfiles entry"
+  write_manual_signing_copies "$real" "$dir"
+  for copy in nil-profile empty-profile no-helper api-key string-profile comment-export-options comment-profiles comment-beta-credentials comment-xcargs hash-in-string empty-constant helper-nil helper-comment constant-trailing-comment; do
+    if cmp -s "$real" "$dir/${copy}.Fastfile"; then
+      fail "could not build ${copy} — the copy matches the real Fastfile"
+      return 1
+    fi
+  done
+  reject_manual_signing_copy "$dir" "nil-profile" "$dir/nil-profile.Fastfile" "provisioningProfiles value for io.gamov.cueglass is nil"
+  reject_manual_signing_copy "$dir" "empty-profile" "$dir/empty-profile.Fastfile" "provisioningProfiles value for io.gamov.cueglass is empty"
+  reject_manual_signing_copy "$dir" "no-helper" "$dir/no-helper.Fastfile" "no top-level def app_store_provisioning_profile_name"
+  reject_manual_signing_copy "$dir" "api-key" "$dir/api-key.Fastfile" "app_store_connect_api_key"
+  accept_manual_signing_copy "$dir" "string-profile" "$dir/string-profile.Fastfile"
+  reject_manual_signing_copy "$dir" "comment-export-options" "$dir/comment-export-options.Fastfile" "signingStyle"
+  reject_manual_signing_copy "$dir" "comment-profiles" "$dir/comment-profiles.Fastfile" "provisioningProfiles"
+  reject_manual_signing_copy "$dir" "comment-beta-credentials" "$dir/comment-beta-credentials.Fastfile" "beta"
+  accept_manual_signing_copy "$dir" "comment-xcargs" "$dir/comment-xcargs.Fastfile"
+  accept_manual_signing_copy "$dir" "hash-in-string" "$dir/hash-in-string.Fastfile"
+  reject_manual_signing_copy "$dir" "empty-constant" "$dir/empty-constant.Fastfile" "DEFAULT_APP_STORE_PROVISIONING_PROFILE is empty"
+  reject_manual_signing_copy "$dir" "helper-nil" "$dir/helper-nil.Fastfile" "app_store_provisioning_profile_name does not reference DEFAULT_APP_STORE_PROVISIONING_PROFILE"
+  reject_manual_signing_copy "$dir" "helper-comment" "$dir/helper-comment.Fastfile" "app_store_provisioning_profile_name does not reference DEFAULT_APP_STORE_PROVISIONING_PROFILE"
+  accept_manual_signing_copy "$dir" "constant-trailing-comment" "$dir/constant-trailing-comment.Fastfile"
+  hist="$dir/historical-7d4bb73.Fastfile"
+  rc=0
+  git show 7d4bb73e706b4898d3cf526ed0f01eb5bc3050ee:fastlane/Fastfile >"$hist" || rc=$?
+  if [[ "$rc" -ne 0 || ! -s "$hist" ]]; then
+    fail "commit 7d4bb73e706b4898d3cf526ed0f01eb5bc3050ee is not reachable from this worktree (git show exited ${rc}). Fetch that commit in this worktree and rerun. The historical Fastfile is the pre-change mac build lane and must be rejected, not skipped."
+    return 1
+  fi
+  reject_manual_signing_copy "$dir" "historical-7d4bb73" "$hist" "no provisioningProfiles entry"
+  if ! grep -F -q -- "xcargs" "$dir/historical-7d4bb73.err"; then
+    fail "historical Fastfile was rejected without naming xcargs — expected the pre-change build lane's authentication xcargs"
+    return 1
+  fi
+  accept_manual_signing_copy "$dir" "real-fastfile" "$real"
+}
+
 main() {
   local repo_root products app entitlements plist
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -88,6 +320,7 @@ main() {
   echo "ok: entitlements are exactly the three provisional keys"
   negative_cases "$repo_root/.build/app-store-config-negative" "$entitlements"
   check_fastfile_shared_values "$repo_root" "$repo_root/.build/app-store-config-negative"
+  check_fastfile_manual_signing "$repo_root" "$repo_root/.build/app-store-config-negative"
 
   xcodebuild -project CueFlow.xcodeproj -scheme CueFlow -configuration ReleaseAppStore \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/AppStore \
