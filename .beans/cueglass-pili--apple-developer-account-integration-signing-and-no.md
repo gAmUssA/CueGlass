@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-10-14T13:34:22Z
-updated_at: 2026-11-28T19:20:35Z
+updated_at: 2026-11-28T21:08:00Z
 parent: cueglass-gzi5
 blocked_by:
     - cueglass-aeqt
@@ -48,3 +48,9 @@ Done in ADR 0016 (proposed): ReleaseAppStore configuration with bundle identifie
 ## Progress (2026-11-28, build-settings half)
 
 This bean stays in progress. OBSERVED on the owner's Mac, not re-run here: a one-off manual export produced a signed package. That package is not validated, uploaded, or reviewed. App Store Connect validation, TestFlight, review, and the ADR 0015 hardware rows are NOT RUN.
+
+## Progress (2026-11-28, committed mac build lane)
+
+This bean stays in progress, with the same blocked_by list. OBSERVED, recorded from the lead's run on the owner's Mac and not re-run in this change. On 2026-11-28 the committed lane `bundle exec fastlane mac build` ran from the shared checkout at main a8af03c (Xcode 27.1 build 27A9275, Ruby 3.2.2 via rbenv, fastlane 2.241.2). The owner's Apple Distribution and installer certificates and the Mac App Store profile named CueGlass Mac App Store were installed, and the owner's keychain approvals for the certificate keys were already given. The lane exited 0 and wrote fastlane/build/CueGlass.pkg (4,885,456 bytes). `pkgutil --check-signature` showed it signed by 3rd Party Mac Developer Installer: Viktor Gamov (3ZMBGR95M8), certificate expiring 2027-11-28. The run used no App Store Connect key. This run is the committed lane, not the earlier one-off export. The package is not validated, uploaded, reviewed, or notarized.
+
+NOT RUN: mac beta, mac release, validation, upload, TestFlight, and review. Notarization is not a step of this path. The App Store Connect role needed for upload is unconfirmed.
