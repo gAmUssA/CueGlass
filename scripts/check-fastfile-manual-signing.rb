@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 # Offline check that the mac build lane exports with manual signing, names a
-# profile, and does not read App Store Connect API key variables. mac beta and
-# mac release must still require that key.
+# profile, and does not read App Store Connect API key variables. Comments do
+# not count. mac beta and mac release must still require that key.
 # Usage: bundle exec ruby scripts/check-fastfile-manual-signing.rb [Fastfile path]
 # Exit codes: 0 the lanes match, 1 at least one assertion failed, 2 usage or unreadable file.
 # Makes no network call and needs no credentials.
@@ -27,11 +27,73 @@ ASC_MARKERS = %w[
   xcargs
 ].freeze
 PROFILE_HELPER = "app_store_provisioning_profile_name"
+DEFAULT_PROFILE_CONSTANT = "DEFAULT_APP_STORE_PROVISIONING_PROFILE"
 PROFILE_ENTRY = /
   (?<key>[A-Z][A-Z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
   \s*=>\s*
   (?<value>nil|[A-Za-z_][A-Za-z0-9_]*(?:\(\s*\))?|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
 /x
+
+# Drops a # comment that is outside a single- or double-quoted string.
+# The # of "#{...}" is not a comment start. A later # inside that
+# interpolation is code. A # inside a quoted string is kept.
+# The Fastfile has no %q, regex, or heredoc literals; those are not handled.
+def without_ruby_comments(source)
+  source.each_line.map { |line| strip_ruby_comment(line) }.join
+end
+
+def strip_ruby_comment(line)
+  newline = line.end_with?("\n") ? "\n" : ""
+  body = line.chomp
+  out = +""
+  state = :code
+  interp = []
+  i = 0
+  while i < body.length
+    char = body[i]
+    nxt = body[i + 1]
+    case state
+    when :code
+      if char == "#"
+        break
+      elsif char == '"'
+        state = :dquote
+        out << char
+      elsif char == "'"
+        state = :squote
+        out << char
+      elsif char == "}" && !interp.empty?
+        state = interp.pop
+        out << char
+      else
+        out << char
+      end
+    when :dquote
+      out << char
+      if char == "\\" && nxt
+        out << nxt
+        i += 1
+      elsif char == '"'
+        state = :code
+      elsif char == "#" && nxt == "{"
+        out << nxt
+        i += 1
+        interp.push(:dquote)
+        state = :code
+      end
+    when :squote
+      out << char
+      if char == "\\" && (nxt == "\\" || nxt == "'")
+        out << nxt
+        i += 1
+      elsif char == "'"
+        state = :code
+      end
+    end
+    i += 1
+  end
+  "#{out}#{newline}"
+end
 
 def string_constants(source)
   source.each_line.with_object({}) do |line, constants|
@@ -103,7 +165,25 @@ def provisioning_profiles_problem(body, constants)
   problem
 end
 
+def helper_reference_problem(source)
+  return "Fastfile has no top-level def #{PROFILE_HELPER}" unless source.match?(/^def #{PROFILE_HELPER}\b/)
+
+  body = source[/^def #{PROFILE_HELPER}\b.*?^end\n/m]
+  return "#{PROFILE_HELPER} does not reference #{DEFAULT_PROFILE_CONSTANT}" unless body&.include?(DEFAULT_PROFILE_CONSTANT)
+
+  nil
+end
+
+def default_profile_constant_problem(constants)
+  value = constants[DEFAULT_PROFILE_CONSTANT]
+  return "#{DEFAULT_PROFILE_CONSTANT} is not a non-empty string literal" if value.nil?
+  return "#{DEFAULT_PROFILE_CONSTANT} is empty" if value.empty?
+
+  nil
+end
+
 def manual_signing_problems(source)
+  source = without_ruby_comments(source)
   constants = string_constants(source)
   problems = []
   build = extract_lane(source, "build")
@@ -119,9 +199,10 @@ def manual_signing_problems(source)
   end
   profile_problem = provisioning_profiles_problem(build, constants)
   problems << profile_problem if profile_problem
-  unless source.match?(/^def #{PROFILE_HELPER}\b/)
-    problems << "Fastfile has no top-level def #{PROFILE_HELPER}"
-  end
+  helper_problem = helper_reference_problem(source)
+  problems << helper_problem if helper_problem
+  constant_problem = default_profile_constant_problem(constants)
+  problems << constant_problem if constant_problem
   found = ASC_MARKERS.select { |marker| build.include?(marker) }
   unless found.empty?
     problems << "mac build reads App Store Connect or authentication state (#{found.join(', ')}) — remove it from the build lane; beta and release keep the key"
@@ -147,7 +228,7 @@ def main(argv)
   unless problems.empty?
     warn "Manual signing check failed for #{path}:"
     problems.each { |problem| warn "  - #{problem}" }
-    warn "Restore signingStyle manual, both certificate names, and a provisioningProfiles value for #{BUNDLE_ID} that calls #{PROFILE_HELPER} or is a non-empty string. Keep the top-level def #{PROFILE_HELPER}, and keep App Store Connect variables off the build lane."
+    warn "Restore signingStyle manual, both certificate names, and a provisioningProfiles value for #{BUNDLE_ID} that calls #{PROFILE_HELPER} or is a non-empty string. Keep #{DEFAULT_PROFILE_CONSTANT} a non-empty string literal, reference it from the top-level def #{PROFILE_HELPER}, and keep App Store Connect variables off the build lane. Comments do not count."
     return 1
   end
   puts "ok: mac build exports with manual signing and does not read App Store Connect variables"
