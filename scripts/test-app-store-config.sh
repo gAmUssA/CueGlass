@@ -4,7 +4,8 @@ set -euo pipefail
 # Builds the configuration unsigned, then asserts bundle id, entitlement keys, hardened runtime and Info.plist keys.
 # An unsigned build embeds no entitlements, so the entitlements file is read from CODE_SIGN_ENTITLEMENTS.
 # Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines,
-# and that the mac build lane exports with manual signing and does not read App Store Connect variables.
+# and that the mac build lane exports with manual signing, names a profile,
+# and does not read App Store Connect variables.
 # Signing and App Store validation are NOT checked here (owner-only). A separate notarization is not a step of this check.
 EXPECTED_BUNDLE_ID="io.gamov.cueglass"
 EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
@@ -73,31 +74,125 @@ check_fastfile_shared_values() {
   echo "ok: rejected undefined SharedValues constant"
 }
 
-# The mac build lane must export with manual signing and must not read the API key.
-# A copy of the Fastfile with the provisioningProfiles entry removed must fail first.
-check_fastfile_manual_signing() {
-  local repo_root="$1" dir="$2" bad rc
-  bad="$dir/no-profiles.Fastfile"
-  mkdir -p "$dir"
-  grep -v 'provisioningProfiles' "$repo_root/fastlane/Fastfile" >"$bad"
-  if cmp -s "$repo_root/fastlane/Fastfile" "$bad"; then
-    fail "could not remove the provisioningProfiles entry — the negative Fastfile matches the real one"
-    return 1
-  fi
-  echo "check: Fastfile build lane without provisioningProfiles (expect rejection)"
+# Exit 1 counts only when stderr names the missing or invalid element.
+# A syntax error in the checker also exits 1 and must not satisfy a rejecting case.
+reject_manual_signing_copy() {
+  local dir="$1" label="$2" file="$3" reason="$4"
+  local err rc
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect rejection naming: ${reason})"
   rc=0
-  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$bad" || rc=$?
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    fail "negative case 'missing provisioningProfiles' was accepted; the manual signing check is broken"
+    fail "negative case '${label}' was accepted; the manual signing check is broken"
     return 1
   fi
   if [[ "$rc" -ne 1 ]]; then
-    fail "manual signing check exited $rc on the negative Fastfile — expected 1 for a missing provisioningProfiles entry"
+    fail "manual signing check exited ${rc} on '${label}' — expected 1 (${reason})"
     return 1
   fi
-  echo "ok: rejected Fastfile whose build lane has no provisioningProfiles entry"
+  if ! grep -F -q -- "$reason" "$err"; then
+    fail "negative case '${label}' exited 1 but stderr does not name '${reason}'"
+    return 1
+  fi
+  echo "ok: rejected ${label}"
+}
+
+write_manual_signing_copies() {
+  local real="$1" dir="$2" rc
+  rc=0
+  ruby - "$real" "$dir" <<'RUBY' || rc=$?
+real_path, dir = ARGV
+real = File.read(real_path)
+needle = "APP_STORE_BUNDLE_IDENTIFIER => app_store_provisioning_profile_name"
+unless real.include?(needle)
+  warn "mutation needle missing from #{real_path} — the profile value is no longer the helper call"
+  exit 2
+end
+File.write(File.join(dir, "nil-profile.Fastfile"), real.sub(needle, "APP_STORE_BUNDLE_IDENTIFIER => nil"))
+File.write(File.join(dir, "empty-profile.Fastfile"), real.sub(needle, 'APP_STORE_BUNDLE_IDENTIFIER => ""'))
+File.write(
+  File.join(dir, "string-profile.Fastfile"),
+  real.sub(needle, 'APP_STORE_BUNDLE_IDENTIFIER => "CueGlass Mac App Store"')
+)
+helper = /^def app_store_provisioning_profile_name\b.*?^end\n/m
+unless real.match?(helper)
+  warn "could not find def app_store_provisioning_profile_name to delete"
+  exit 2
+end
+File.write(File.join(dir, "no-helper.Fastfile"), real.sub(helper, ""))
+anchor = "    )\n  end\n\n  desc \"Build, then upload the package to TestFlight\""
+insert = "    )\n    app_store_connect_api_key(key_id: ENV[\"X\"], issuer_id: \"i\", key_filepath: \"/tmp/k.p8\")\n  end\n\n  desc \"Build, then upload the package to TestFlight\""
+unless real.include?(anchor)
+  warn "could not find the build lane end to insert app_store_connect_api_key"
+  exit 2
+end
+File.write(File.join(dir, "api-key.Fastfile"), real.sub(anchor, insert))
+RUBY
+  if [[ "$rc" -ne 0 ]]; then
+    fail "could not build the negative Fastfile copies under ${dir} (ruby exited ${rc})"
+    return 1
+  fi
+}
+
+# The mac build lane must export with manual signing and must not read the API key.
+# Reject missing, nil, and empty profile values, a deleted profile helper, an API
+# key call on the build lane, and the pre-change Fastfile. Then accept the real one.
+check_fastfile_manual_signing() {
+  local repo_root="$1" dir="$2" real bad hist rc err copy
+  real="$repo_root/fastlane/Fastfile"
+  mkdir -p "$dir"
+  if ! grep -q 'provisioningProfiles' "$real"; then
+    err="$dir/real-no-profiles.err"
+    rc=0
+    bundle exec ruby scripts/check-fastfile-manual-signing.rb "$real" >"$dir/real-no-profiles.out" 2>"$err" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      fail "the real Fastfile has no provisioningProfiles entry, and the checker accepted it"
+      return 1
+    fi
+    if ! grep -F -q 'provisioningProfiles' "$err"; then
+      fail "the real Fastfile has no provisioningProfiles entry; the checker exited ${rc} but stderr does not name provisioningProfiles"
+      return 1
+    fi
+    fail "the real Fastfile has no provisioningProfiles entry; the checker's own rejection is the result"
+    return 1
+  fi
+  bad="$dir/no-profiles.Fastfile"
+  grep -v 'provisioningProfiles' "$real" >"$bad"
+  if cmp -s "$real" "$bad"; then
+    fail "could not remove the provisioningProfiles entry — the negative Fastfile matches the real one"
+    return 1
+  fi
+  reject_manual_signing_copy "$dir" "no-profiles" "$bad" "no provisioningProfiles entry"
+  write_manual_signing_copies "$real" "$dir"
+  for copy in nil-profile empty-profile no-helper api-key string-profile; do
+    if cmp -s "$real" "$dir/${copy}.Fastfile"; then
+      fail "could not build ${copy} — the copy matches the real Fastfile"
+      return 1
+    fi
+  done
+  reject_manual_signing_copy "$dir" "nil-profile" "$dir/nil-profile.Fastfile" "provisioningProfiles value for io.gamov.cueglass is nil"
+  reject_manual_signing_copy "$dir" "empty-profile" "$dir/empty-profile.Fastfile" "provisioningProfiles value for io.gamov.cueglass is empty"
+  reject_manual_signing_copy "$dir" "no-helper" "$dir/no-helper.Fastfile" "no top-level def app_store_provisioning_profile_name"
+  reject_manual_signing_copy "$dir" "api-key" "$dir/api-key.Fastfile" "app_store_connect_api_key"
+  echo "check: string-profile (expect acceptance of a non-empty string literal)"
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$dir/string-profile.Fastfile" \
+    || { fail "a non-empty provisioningProfiles string literal was rejected"; return 1; }
+  echo "ok: accepted a non-empty provisioningProfiles string literal"
+  hist="$dir/historical-7d4bb73.Fastfile"
+  rc=0
+  git show 7d4bb73e706b4898d3cf526ed0f01eb5bc3050ee:fastlane/Fastfile >"$hist" || rc=$?
+  if [[ "$rc" -ne 0 || ! -s "$hist" ]]; then
+    fail "commit 7d4bb73e706b4898d3cf526ed0f01eb5bc3050ee is not reachable from this worktree (git show exited ${rc}). Fetch that commit in this worktree and rerun. The historical Fastfile is the pre-change mac build lane and must be rejected, not skipped."
+    return 1
+  fi
+  reject_manual_signing_copy "$dir" "historical-7d4bb73" "$hist" "no provisioningProfiles entry"
+  if ! grep -F -q -- "xcargs" "$dir/historical-7d4bb73.err"; then
+    fail "historical Fastfile was rejected without naming xcargs — expected the pre-change build lane's authentication xcargs"
+    return 1
+  fi
   echo "check: real Fastfile build lane (expect acceptance)"
-  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$repo_root/fastlane/Fastfile" \
+  bundle exec ruby scripts/check-fastfile-manual-signing.rb "$real" \
     || { fail "fastlane/Fastfile build lane is missing manual signing export options — see scripts/check-fastfile-manual-signing.rb"; return 1; }
 }
 
