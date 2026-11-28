@@ -35,7 +35,8 @@ def app_store_connect_key_for_upload
   app_store_connect_api_key(key_id: key[:id], issuer_id: key[:issuer], key_filepath: key[:path])
 end
 
-# A profile name is not a secret. An empty or unset variable uses the default.
+# A profile name is not a secret. An empty or unset variable uses
+# DEFAULT_APP_STORE_PROVISIONING_PROFILE. .env.example only documents that default.
 def app_store_provisioning_profile_name
   configured = ENV["APP_STORE_PROVISIONING_PROFILE"].to_s.strip
   configured.empty? ? DEFAULT_APP_STORE_PROVISIONING_PROFILE : configured
