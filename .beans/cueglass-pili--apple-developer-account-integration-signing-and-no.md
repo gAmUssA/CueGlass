@@ -27,7 +27,7 @@ Signed and notarized distribution is the largest install-trust gap versus CueNot
 
 ## Operator decision (2026-11-03)
 
-Publish on the Mac App Store at 3.99 USD to cover the Apple Developer fee (also needed for notarization of the direct download). The source stays free and MIT. Needs the sandbox spike first, see the epic.
+Publish on the Mac App Store at 4.99 USD (owner decision 2026-12-06; was 3.99) to cover the Apple Developer fee (also needed for notarization of the direct download). The source stays free and MIT. Needs the sandbox spike first, see the epic.
 
 ## Update (2026-11-03)
 
