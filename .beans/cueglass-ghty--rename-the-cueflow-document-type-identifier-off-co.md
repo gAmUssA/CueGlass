@@ -19,4 +19,4 @@ App Store Connect rejected the fastlane mac beta upload with error 90847 (owner-
 - [x] Add a CHANGELOG entry
 - [x] Run core tests, native tests, swift-format, the App Store config harness and beans check
 - [ ] Owner: open a pre-rename .cueflow file from Finder with the new build (needs the owner's Mac)
-- [ ] Owner: re-run the upload and confirm 90847 no longer appears (validation and upload are not claimed here)
+- [x] Owner: re-run the upload and confirm 90847 no longer appears (OBSERVED 2026-12-06: mac beta exited 0 and the package was uploaded; processing in TestFlight is not confirmed)
