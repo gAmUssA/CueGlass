@@ -13,7 +13,7 @@ CueGlass is a native macOS teleprompter for talks, presentations, and recordings
 
 ## Try CueGlass
 
-GitHub no longer publishes CueGlass binaries. Signed builds will be sold on the Mac App Store; until then, build CueGlass from source, following the commands in [AGENTS.md](AGENTS.md). The universal app supports Apple silicon and Intel Macs. A local build is unsigned and has not been notarized, so macOS may prevent it from opening; this project does not provide instructions for bypassing Gatekeeper.
+CueGlass is open source under the MIT License, and the source is freely available here. GitHub does not publish CueGlass binaries. The signed build will be available on the Mac App Store, and a TestFlight invitation link will be added here once it is ready. Until then, build CueGlass from source, following the commands in [AGENTS.md](AGENTS.md). The universal app supports Apple silicon and Intel Macs. A local build is unsigned and has not been notarized, so macOS may prevent it from opening; this project does not provide instructions for bypassing Gatekeeper.
 
 CueGlass needs macOS 14 or later; full runtime verification on macOS 14 is still pending. Follow Voice (voice-following scroll) needs macOS 26 or later and is hidden on earlier systems; the rest of the app is unaffected. The initial release is local-first: documents stay on your Mac, and iCloud synchronization is planned for a later milestone.
 
