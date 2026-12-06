@@ -464,6 +464,58 @@ accept_document_rank_plist() {
   echo "ok: accepted ${label}"
 }
 
+# Prints the complete string at a key path followed by "|", so a trailing newline in the
+# value stays visible to expect_equal. Fails when the value is not a string.
+exact_plist_string() {
+  local file="$1" path="$2" kind out
+  kind="$(plutil -type "$path" "$file")" || { fail "cannot read the type of $path in $file"; return 1; }
+  [[ "$kind" == "string" ]] || { fail "$path in $file is a $kind, expected a string"; return 1; }
+  out="$(plutil -extract "$path" raw -o - "$file" && printf x)" || { fail "cannot read $path in $file"; return 1; }
+  out="${out%x}"
+  printf '%s|' "${out%$'\n'}"
+}
+
+# Runs the rank checker with a plutil wrapper first on PATH. The wrapper makes
+# `plutil -type KEYPATH` write a marker file, print "injected plutil read failure" and
+# exit 70, and passes every other call to /usr/bin/plutil. The checker must exit 2 and name KEYPATH:
+# a failed query is no verdict, never an absent key and never a pass.
+reject_rank_tool_failure() {
+  local dir="$1" label="$2" file="$3" key_path="$4" wrapper_dir err rc mark
+  wrapper_dir="$dir/plutil-wrapper"
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/plutil" <<'WRAPPER'
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" == "-type" && "${2:-}" == "$INJECT_PLUTIL_FAILURE_PATH" ]]; then
+  : >"$INJECT_PLUTIL_FAILURE_MARK"
+  echo "injected plutil read failure" >&2
+  exit 70
+fi
+exec /usr/bin/plutil "$@"
+WRAPPER
+  chmod +x "$wrapper_dir/plutil"
+  err="$dir/${label}.err"
+  mark="$dir/${label}.injected"
+  rm -f "$mark"
+  echo "check: ${label} (expect exit 2 naming: ${key_path})"
+  rc=0
+  INJECT_PLUTIL_FAILURE_PATH="$key_path" INJECT_PLUTIL_FAILURE_MARK="$mark" PATH="$wrapper_dir:$PATH" \
+    "$DOCUMENT_RANK_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ ! -e "$mark" ]]; then
+    fail "tool-failure case '${label}' never called plutil -type ${key_path} (exit ${rc}) — the wrapper's key path no longer matches the checker"
+    return 1
+  fi
+  if [[ "$rc" -ne 2 ]]; then
+    fail "rank check exited ${rc} on '${label}' when plutil -type ${key_path} failed — expected 2: $(<"$err")"
+    return 1
+  fi
+  if ! grep -F -q -- "ERROR: $file: plutil could not read the type of ${key_path}" "$err"; then
+    fail "tool-failure case '${label}' exited 2 but stderr does not name ${key_path}"
+    return 1
+  fi
+  echo "ok: ${label} exits 2"
+}
+
 # Writes a copy of a plist with one mutation applied; fails when the copy matches the original.
 mutated_rank_copy() {
   local original="$1" copy="$2"
@@ -486,13 +538,13 @@ check_built_document_type_ranks() {
   mkdir -p "$dir"
   accept_document_rank_plist "$dir" "built-Info.plist-ranks" "$plist"
   expect_equal "CFBundleDocumentTypes[0] CFBundleTypeName" \
-    "$(plutil -extract CFBundleDocumentTypes.0.CFBundleTypeName raw "$plist")" "CueGlass Script"
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.0.CFBundleTypeName)" "CueGlass Script|"
   expect_equal "LSHandlerRank of the CueGlass Script document type" \
-    "$(plutil -extract CFBundleDocumentTypes.0.LSHandlerRank raw "$plist")" "Owner"
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.0.LSHandlerRank)" "Owner|"
   expect_equal "CFBundleDocumentTypes[1] CFBundleTypeName" \
-    "$(plutil -extract CFBundleDocumentTypes.1.CFBundleTypeName raw "$plist")" "Text Import"
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.1.CFBundleTypeName)" "Text Import|"
   expect_equal "LSHandlerRank of the Text Import document type" \
-    "$(plutil -extract CFBundleDocumentTypes.1.LSHandlerRank raw "$plist")" "Alternate"
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.1.LSHandlerRank)" "Alternate|"
   echo "ok: built app ranks CueGlass Script Owner and Text Import Alternate"
 
   hist="$dir/historical-d8bc97b.Info.plist"
@@ -517,6 +569,38 @@ check_built_document_type_ranks() {
   copy="$dir/unknown-rank.Info.plist"
   mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Primary
   reject_document_rank_plist "$dir" "unknown-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Primary'"
+
+  copy="$dir/multiline-rank.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string $'Owner\nPrimary'
+  reject_document_rank_plist "$dir" "multiline-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Owner"
+
+  copy="$dir/trailing-newline-rank.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string $'Alternate\n'
+  reject_document_rank_plist "$dir" "trailing-newline-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Alternate"
+
+  copy="$dir/dictionary-rank-string-value.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -json '{"Owner":"invalid"}'
+  reject_document_rank_plist "$dir" "dictionary-rank-string-value" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is a dictionary"
+
+  copy="$dir/dictionary-rank-bool-value.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -json '{"Alternate":false}'
+  reject_document_rank_plist "$dir" "dictionary-rank-bool-value" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is a dictionary"
+
+  copy="$dir/rank-owner.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Owner
+  accept_document_rank_plist "$dir" "rank-owner" "$copy"
+  copy="$dir/rank-default.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Default
+  accept_document_rank_plist "$dir" "rank-default" "$copy"
+  copy="$dir/rank-none.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string None
+  accept_document_rank_plist "$dir" "rank-none" "$copy"
+  copy="$dir/no-document-types.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -remove CFBundleDocumentTypes
+  accept_document_rank_plist "$dir" "no-document-types" "$copy"
+
+  reject_rank_tool_failure "$dir" "plutil-fails-on-document-types" "$plist" CFBundleDocumentTypes
+  reject_rank_tool_failure "$dir" "plutil-fails-on-rank" "$plist" CFBundleDocumentTypes.1.LSHandlerRank
 
   copy="$dir/rank-not-a-dictionary.Info.plist"
   echo '"Owner"' >"$copy"
