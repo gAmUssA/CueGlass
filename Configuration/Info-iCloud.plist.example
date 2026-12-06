@@ -38,7 +38,7 @@
 			<string>$(PRODUCT_MODULE_NAME).ScriptDocument</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.example.cueflow.script</string>
+				<string>io.gamov.cueglass.script</string>
 			</array>
 		</dict>
 		<dict>
@@ -59,7 +59,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.example.cueflow.script</string>
+			<string>io.gamov.cueglass.script</string>
 			<key>UTTypeDescription</key>
 			<string>CueGlass Script</string>
 			<key>UTTypeConformsTo</key>
