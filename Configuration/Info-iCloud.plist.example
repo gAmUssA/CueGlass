@@ -34,6 +34,8 @@
 			<string>CueGlass Script</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
 			<key>NSDocumentClass</key>
 			<string>$(PRODUCT_MODULE_NAME).ScriptDocument</string>
 			<key>LSItemContentTypes</key>
@@ -46,6 +48,8 @@
 			<string>Text Import</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
 			<key>NSDocumentClass</key>
 			<string>$(PRODUCT_MODULE_NAME).ScriptDocument</string>
 			<key>LSItemContentTypes</key>
