@@ -6,8 +6,15 @@ set -euo pipefail
 # Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines,
 # and that the mac build lane exports with manual signing, names a profile,
 # and does not read App Store Connect variables. Comments do not count.
+# Also checks that no document type identifier starts with com.example. (App Store Connect error 90847, ADR 0017)
+# in the INFOPLIST_FILE the configuration reads, the committed Configuration plists and the built Info.plist,
+# and that the built app declares io.gamov.cueglass.script for the .cueflow extension.
 # Signing and App Store validation are NOT checked here (owner-only). A separate notarization is not a step of this check.
 EXPECTED_BUNDLE_ID="io.gamov.cueglass"
+EXPECTED_DOCUMENT_TYPE="io.gamov.cueglass.script"
+DOCUMENT_TYPE_CHECK="scripts/check-document-type-identifiers.sh"
+# The last commit whose Info.plist used the placeholder com.example.cueflow.script (both key paths).
+HISTORICAL_INFO_PLIST_COMMIT="87186a7e3d0b036053d94c7832a480fb7d430ea9"
 EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
 
 fail() {
@@ -304,6 +311,114 @@ check_fastfile_manual_signing() {
   accept_manual_signing_copy "$dir" "real-fastfile" "$real"
 }
 
+# Exit 1 counts only when stderr names every expected key path.
+# A missing or malformed plist exits 2 and must not satisfy a rejecting case.
+reject_document_type_plist() {
+  local dir="$1" label="$2" file="$3" reason err rc
+  shift 3
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect rejection naming: $(printf '%s; ' "$@"))"
+  rc=0
+  "$DOCUMENT_TYPE_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "negative case '${label}' was accepted; the document type identifier check is broken"
+    return 1
+  fi
+  if [[ "$rc" -ne 1 ]]; then
+    fail "document type identifier check exited ${rc} on '${label}' — expected 1: $(<"$err")"
+    return 1
+  fi
+  for reason in "$@"; do
+    if ! grep -F -q -- "$reason" "$err"; then
+      fail "negative case '${label}' exited 1 but stderr does not name '${reason}'"
+      return 1
+    fi
+  done
+  echo "ok: rejected ${label}"
+}
+
+accept_document_type_plist() {
+  local dir="$1" label="$2" file="$3" err rc
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect acceptance)"
+  rc=0
+  "$DOCUMENT_TYPE_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    fail "accept case '${label}' failed (exit ${rc}): $(<"$err")"
+    return 1
+  fi
+  echo "ok: accepted ${label}"
+}
+
+# Rejects the historical placeholder Info.plist and single-path mutations of the
+# current one (an imported legacy alias included); accepts the INFOPLIST_FILE the
+# configuration reads and every committed Configuration plist.
+check_document_type_identifiers() {
+  local repo_root="$1" dir="$2" info_plist="$3" hist rc copy config_plist
+  mkdir -p "$dir"
+  hist="$dir/historical-87186a7.Info.plist"
+  rc=0
+  git show "${HISTORICAL_INFO_PLIST_COMMIT}:CueFlow/Resources/Info.plist" >"$hist" || rc=$?
+  if [[ "$rc" -ne 0 || ! -s "$hist" ]]; then
+    fail "commit ${HISTORICAL_INFO_PLIST_COMMIT} is not reachable from this worktree (git show exited ${rc}). Fetch that commit in this worktree and rerun. The historical Info.plist must be rejected, not skipped."
+    return 1
+  fi
+  reject_document_type_plist "$dir" "historical-87186a7" "$hist" \
+    "CFBundleDocumentTypes.0.LSItemContentTypes.0 is com.example.cueflow.script" \
+    "UTExportedTypeDeclarations.0.UTTypeIdentifier is com.example.cueflow.script"
+
+  copy="$dir/lsitem-only.Info.plist"
+  cp "$info_plist" "$copy"
+  plutil -replace CFBundleDocumentTypes.0.LSItemContentTypes.0 -string com.example.cueflow.script "$copy"
+  reject_document_type_plist "$dir" "lsitem-only" "$copy" "CFBundleDocumentTypes.0.LSItemContentTypes.0"
+
+  copy="$dir/exported-only.Info.plist"
+  cp "$info_plist" "$copy"
+  plutil -replace UTExportedTypeDeclarations.0.UTTypeIdentifier -string com.example.cueflow.script "$copy"
+  reject_document_type_plist "$dir" "exported-only" "$copy" "UTExportedTypeDeclarations.0.UTTypeIdentifier"
+
+  copy="$dir/imported-legacy-alias.Info.plist"
+  cp "$info_plist" "$copy"
+  plutil -insert UTImportedTypeDeclarations -json '[{"UTTypeIdentifier":"com.example.cueflow.script"}]' "$copy"
+  reject_document_type_plist "$dir" "imported-legacy-alias" "$copy" "UTImportedTypeDeclarations.0.UTTypeIdentifier"
+
+  copy="$dir/uppercase.Info.plist"
+  cp "$info_plist" "$copy"
+  plutil -replace UTExportedTypeDeclarations.0.UTTypeIdentifier -string COM.Example.CueFlow.Script "$copy"
+  reject_document_type_plist "$dir" "uppercase" "$copy" "COM.Example.CueFlow.Script"
+
+  copy="$dir/not-a-dictionary.Info.plist"
+  echo '"com.example.cueflow.script"' >"$copy"
+  rc=0
+  "$DOCUMENT_TYPE_CHECK" "$copy" >"$dir/not-a-dictionary.out" 2>"$dir/not-a-dictionary.err" || rc=$?
+  if [[ "$rc" -ne 2 ]]; then
+    fail "document type identifier check exited ${rc} on a plist whose root is not a dictionary — expected 2"
+    return 1
+  fi
+  echo "ok: not-a-dictionary exits 2"
+
+  accept_document_type_plist "$dir" "infoplist-file" "$info_plist"
+  while IFS= read -r config_plist; do
+    accept_document_type_plist "$dir" "$(basename "$config_plist")" "$repo_root/$config_plist"
+  done < <(git ls-files 'Configuration/*plist*')
+}
+
+# The built app must declare the renamed identifier for the editor document type
+# and export it for the unchanged .cueflow extension, conforming to public.json.
+check_built_document_type() {
+  local dir="$1" plist="$2"
+  accept_document_type_plist "$dir" "built-Info.plist" "$plist"
+  expect_equal "LSItemContentTypes[0] of the CueGlass Script document type" \
+    "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$plist")" "$EXPECTED_DOCUMENT_TYPE"
+  expect_equal "exported UTTypeIdentifier" \
+    "$(/usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations:0:UTTypeIdentifier' "$plist")" "$EXPECTED_DOCUMENT_TYPE"
+  expect_equal "exported filename extension" \
+    "$(/usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0' "$plist")" "cueflow"
+  expect_equal "exported type conformance" \
+    "$(/usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations:0:UTTypeConformsTo:0' "$plist")" "public.json"
+  echo "ok: built app exports ${EXPECTED_DOCUMENT_TYPE} for .cueflow"
+}
+
 main() {
   local repo_root products app entitlements plist
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -321,6 +436,8 @@ main() {
   negative_cases "$repo_root/.build/app-store-config-negative" "$entitlements"
   check_fastfile_shared_values "$repo_root" "$repo_root/.build/app-store-config-negative"
   check_fastfile_manual_signing "$repo_root" "$repo_root/.build/app-store-config-negative"
+  check_document_type_identifiers "$repo_root" "$repo_root/.build/app-store-config-negative" \
+    "$repo_root/$(setting INFOPLIST_FILE)"
 
   xcodebuild -project CueFlow.xcodeproj -scheme CueFlow -configuration ReleaseAppStore \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/AppStore \
@@ -333,6 +450,7 @@ main() {
   expect_equal "ITSAppUsesNonExemptEncryption" "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$plist")" "false"
   plutil -extract NSMicrophoneUsageDescription raw "$plist" >/dev/null \
     || { fail "NSMicrophoneUsageDescription is missing from the built Info.plist"; return 1; }
+  check_built_document_type "$repo_root/.build/app-store-config-negative" "$plist"
   echo "PASS: ReleaseAppStore configuration (unsigned build; signing and App Store validation NOT RUN)"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

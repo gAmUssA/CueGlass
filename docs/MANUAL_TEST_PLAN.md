@@ -55,6 +55,8 @@ Camera Dock is opt-in and uses the existing playback session. Its Foundation geo
 
 Owner observation (2026-10-17, r11 build `c3b541c`, notched MacBook): the owner reports that the notch attachment and animation, the main editor-adjacent preview, and microphone selection and switching all passed. Those three observations are accepted as passes for the aspects they name (the attachment and editor-preview part of M15, the unfurl animation part of M16, and the selection and switching part of the Microphone picker row) even though no device model, OS build, resolution or scale was recorded. Every other check in those rows, and every row not mentioned, remains Pending.
 
+Document type identifier (ADR 0017), pending: on the owner's Mac, keep a `.cueflow` file saved by a build from before the rename (`com.example.cueflow.script`, commit `87186a7` or earlier). Quit and remove older CueGlass builds, build and launch the current one, then double-click the old file in Finder and also open it with File ▸ Open. Pass: it opens as a CueGlass Script with its text, style and pace intact, and Save writes a file the same build reopens. Record `mdls -name kMDItemContentType <file>` before and after. If an older build is still installed and the open fails, record that, then remove the older build and retry; do not edit the Launch Services database.
+
 ## Signed sandbox and iCloud (two Macs)
 
 Complete ICLOUD_SETUP.md with real owner values. Verify signed entitlements/processed plist. Save a script/style on Mac A to integrated iCloud; wait for actual metadata upload; open on Mac B and compare ID/content/style. Playback position, reflection, selected screen and geometry must remain local. Do not infer delivery from Mac A's save result.
