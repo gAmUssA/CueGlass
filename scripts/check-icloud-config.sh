@@ -97,4 +97,6 @@ main() {
   echo "ok: $mode iCloud configuration: $plist and $entitlements"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
