@@ -5,7 +5,7 @@ status: in-progress
 type: bug
 priority: normal
 created_at: 2026-12-07T18:49:42Z
-updated_at: 2026-12-07T19:32:30Z
+updated_at: 2026-12-07T19:54:09Z
 ---
 
 Address GitHub issue #10 findings 2 and 3 in shipped test support only.
@@ -21,13 +21,15 @@ Constraints: no app source, Experiments, workflow, README, site, or issue edits.
 
 ## Summary of Changes
 
-Completion needs fresh final-token entry. New text, a backward return, or expiry of the previous reading delivery window establishes attribution; context spans contiguous truth segments. recognizerLagAllowance now comes from max(volatileLatency, finalLatency) plus the tick-quantized final one-token glide (default 1.1 seconds), admitting final-result completions. Recovery keeps its uninterrupted-run/next-speech clip policy and uses the same finite model-derived tail. The last run is bounded too.
+Completion needs fresh final-token entry with either no still-open earlier reading that can supply that token, or an observed backward return. All earlier speech before the contiguous run is considered, so a short intervening reading cannot hide a stale arrival. New-text and expired-window arrivals remain accepted. The simulator-derived default 1.1-second recognition allowance and recovery policy are unchanged.
 
-Current verification: 130 core tests pass with warnings treated as errors, including a 16-take real replay/one-word truth-partition matrix. Restoring 73c2a16 makes six evaluation tests fail with 16 assertion failures. Removing the retained segment-start guard fails its straddling fixture. Strict repository Swift formatting, beans, and diff checks pass. Existing follower assertions and thresholds are unchanged. Historical correction evidence is recorded below; the revised-reread matrix also records a real missing display completion.
+Current verification: 133 core tests pass with warnings treated as errors, including 19 evaluator tests and the 16-take replay/truth-partition matrix. Restoring ad4d19a fails the hand-built and real double-credit regressions. Four independent freshness mutations each cause assertion failures: remove the no-pending-reading alternative, remove the return alternative, remove the earlier-target comparison, or remove its delivery-window bound. Matrix rows for revised reread finals and skip/ad-lib tail now have literal assertions and no per-row print. Strict formatting, beans, and diff checks pass; no existing assertion or threshold was weakened.
 
 No CHANGELOG entry: this changes test support only, and the commit convention requires entries for user-visible changes. No app source or Experiments changes. Lead acceptance remains pending.
 
-## Correction 1 — reviewer requested changes
+## Correction 1 — historical, superseded by Correction 2
+
+The 0.5-second deadline and rejection at 6.75 described below are superseded. Correction 2 derives the default 1.1-second allowance from the simulator model and accepts the corresponding delayed arrivals.
 
 Candidate 0bd2bc3 discarded real pre-skip completions and misattributed delayed arrivals to rereads. Its exact-audio-end recovery deadline also rejected real lagged recoveries and depended on truth segmentation. The Summary of Changes above now records the corrected implementation.
 
@@ -54,3 +56,14 @@ Correction 2 evidence: all 130 core tests pass with warnings as errors. Final 73
 The 16-take matrix preserves common endpoint completion latencies and exact recoveries under one-word truth partitioning. Separate synthesized merged/split overlaps are also pinned. Measured revised-reread case: p0, p1, p1 with token 73 revised gives [395, nil, 1075] milliseconds. Replay jumps 72 -> 44 at 23.25 and first crosses 73 only at 32.35: the earlier reading never visibly completes, so its nil is real missing evidence, not a short cutoff. No app/follower source was changed.
 
 Restored the original no-backward sample fixture as its own [nil, 0] assertion and kept the backward-return variant. Extended-tail rejected inputs now lie beyond the model deadline; old 0.75-second delayed completion is explicitly accepted for the previous reading, and a crossing after its deadline is accepted for the current reading. No expected assertion value or follower threshold was weakened. Follow-up task cueglass-yyx0 remains todo for advisory 4; all three deferred takes still report nil recovery and are pinned in the matrix. No CHANGELOG entry for this test-only correction.
+
+## Correction 3 — final review
+
+- [x] Add literal stale-crossing, short-overlap, early-return, and matrix-row assertions.
+- [x] Consider every still-open earlier reading when attributing a crossing.
+- [x] Remove each freshness clause independently and record a failing test.
+- [x] Run counterfactual and full verification, commit separately, and deliver final report.
+
+Correction 3 evidence: real delayed crossings now yield [395, nil, nil] and [1095, nil, nil]; the hand-built crossing yields [0.75, nil, nil]. Genuine short overlaps keep [395, 395] and [395, 375]. A backward return inside the prior delivery window is explicitly [0, -1]. The no-pending-reading alternative combines new-text and expiry checks without redundant boolean clauses; the target and time predicates are each independently mutation-tested.
+
+Follower follow-up cueglass-ebst is a bug in todo for the ignored revised final token before a reread. Historical Correction 1 deadlines, including rejection at 6.75, are marked superseded. Main bug stays in-progress for lead acceptance; cueglass-yyx0 remains the separate deferred pause/ad-lib policy task. No app source, time-window, or recovery-policy change in Correction 3.

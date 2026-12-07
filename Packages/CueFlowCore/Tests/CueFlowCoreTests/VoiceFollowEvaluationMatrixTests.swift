@@ -102,9 +102,14 @@ import Testing
         #expect(original.recoveries.map(\.words) == [nil])
         #expect(original.recoveries.map(\.seconds) == [nil])
       }
-      print(
-        "MATRIX \(name): latency-ms=\(originalTimes), split-ms=\(splitTimes), recovery-words=\(original.recoveries.map(\.words)), recovery-ms=\(milliseconds(original.recoveries.map(\.seconds)))"
-      )
+      if name == "revised reread finals" {
+        #expect(originalTimes == [395, nil, 1075])
+      }
+      if name == "skip then adlib tail" {
+        #expect(originalTimes == [395, 505])
+        #expect(original.recoveries.map(\.words) == [4])
+        #expect(milliseconds(original.recoveries.map(\.seconds)) == [1495])
+      }
     }
   }
 }

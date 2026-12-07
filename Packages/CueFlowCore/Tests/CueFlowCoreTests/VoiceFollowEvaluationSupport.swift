@@ -222,19 +222,19 @@ public enum Evaluator {
       // Retain the preceding reading's identity across annotation-only splits.
       var runStart = index
       while continuesReading(runStart) { runStart -= 1 }
-      let previousLast = runStart > 0 ? speech[runStart - 1].scriptLast ?? -1 : -1
-      let previousDeadline =
-        runStart > 0
-        ? speech[runStart - 1].end + recognizerLagAllowance : -Double.infinity
       var returnedToPassage = false
       for (before, sample) in zip(result.samples, result.samples.dropFirst()) {
         guard sample.time >= speech[runStart].start, sample.time <= deadline else { continue }
         if sample.display < before.display && sample.display < target {
           returnedToPassage = true
         }
-        // A crossing into new text cannot belong to the previous reading. Repeated text
-        // needs either a return or expiry of that reading's bounded delivery window.
-        let fresh = last > previousLast || returnedToPassage || sample.time > previousDeadline
+        // A short intervening reading must not hide an older pending arrival. New text
+        // and expired windows both qualify only when no earlier reading can still supply it.
+        let awaitingEarlierReading = speech[..<runStart].contains { earlier in
+          guard let earlierLast = earlier.scriptLast else { return false }
+          return earlierLast >= last && sample.time <= earlier.end + recognizerLagAllowance
+        }
+        let fresh = !awaitingEarlierReading || returnedToPassage
         guard fresh, before.time >= segment.start,
           before.display < target, sample.display >= target,
           sample.display < Double(last + 1)

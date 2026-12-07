@@ -93,6 +93,8 @@ import Testing
     ]
     let held = evaluate([(0, -1), (2, 2), (2.5, 3), (4, 3)], segments: segments)
     #expect(held.segmentEndLatencies == [0.5, nil])
+    let earlyReturn = evaluate([(0, -1), (2, 3), (2.5, 1), (3, 3)], segments: segments)
+    #expect(earlyReturn.segmentEndLatencies == [0, -1])
     let returned = evaluate(
       [(0, -1), (2, 2), (2.5, 3), (3, 1), (4.25, 3)], segments: segments)
     #expect(returned.segmentEndLatencies == [0.5, 0.25])
@@ -113,6 +115,16 @@ import Testing
     let oneWordReturned = evaluate(
       [(0, -1), (2, 2), (2.5, 3), (2.75, 2), (3.25, 3)], segments: oneWordReread)
     #expect(oneWordReturned.segmentEndLatencies == [0.5, 0.25])
+  }
+
+  @Test func delayedCrossingCannotBeBorrowedAcrossAnInterveningReading() {
+    let segments = [
+      TruthSegment(kind: .speech, start: 0, end: 2, scriptFirst: 0, scriptLast: 3),
+      TruthSegment(kind: .speech, start: 2, end: 2.5, scriptFirst: 0, scriptLast: 0),
+      TruthSegment(kind: .speech, start: 2.5, end: 4, scriptFirst: 3, scriptLast: 3),
+    ]
+    let evaluation = evaluate([(0, -1), (2, 2), (2.6, 2), (2.75, 3), (4, 3)], segments: segments)
+    #expect(evaluation.segmentEndLatencies == [0.75, nil, nil])
   }
 
   @Test func recoveryAllowsRecognitionLagButStopsAtNewPassage() {
@@ -227,6 +239,35 @@ import Testing
       .read(0..<s3.upperBound), .read((s3.upperBound - 3)..<s4.upperBound),
     ])
     #expect(milliseconds(sentenceOverlap.segmentEndLatencies) == [350, 370])
+  }
+
+  @Test func delayedCrossingIsNotCreditedAgainAfterAShortInterveningReading() {
+    let p0 = paragraph(0)
+    let delayed = run([
+      .read(p0), .read(p0.lowerBound..<(p0.lowerBound + 1)),
+      .read((p0.upperBound - 1)..<p0.upperBound),
+    ])
+    #expect(milliseconds(delayed.segmentEndLatencies) == [395, nil, nil])
+    #expect(delayed.backwardMotions == 0)
+    #expect(delayed.jumps == 0)
+    var options = SyntheticOptions()
+    options.revisedTokens = [p0.upperBound - 1]
+    let revised = run(
+      [
+        .read(p0), .read(p0.lowerBound..<(p0.lowerBound + 2)),
+        .read((p0.upperBound - 3)..<p0.upperBound),
+      ], options: options)
+    #expect(milliseconds(revised.segmentEndLatencies) == [1095, nil, nil])
+    #expect(revised.backwardMotions == 0)
+    #expect(revised.jumps == 0)
+  }
+
+  @Test func shortOverlapsIntoNewTextKeepTheirCompletion() {
+    let p0 = paragraph(0)
+    let oneNewWord = run([.read(p0), .read((p0.upperBound - 1)..<(p0.upperBound + 1))])
+    #expect(milliseconds(oneNewWord.segmentEndLatencies) == [395, 395])
+    let twoNewWords = run([.read(p0), .read((p0.upperBound - 1)..<(p0.upperBound + 2))])
+    #expect(milliseconds(twoNewWords.segmentEndLatencies) == [395, 375])
   }
 
   @Test func revisedFinalWordsKeepFinalResultLatency() {
