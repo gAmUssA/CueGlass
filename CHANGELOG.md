@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compile the developer window-capture diagnostic only in Debug builds.
 - Keep inspector text and tabs readable when launching in Dark appearance, including the narrow-screen popover, and follow appearance changes directly from their native host.
 - Mark the `Experiments/VoiceFollow` prototype as frozen historical evidence and list its unfixed findings (issue #10).
 - Update fastlane to 2.242.0 and keep the lockfile installable on Ruby 3.2.2; `mac beta` and `mac release` are NOT RUN on this version.

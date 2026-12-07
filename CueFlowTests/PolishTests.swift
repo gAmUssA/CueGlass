@@ -97,12 +97,27 @@ extension PolishTests {
     let previousAppearance = NSApp.appearance
     let defaults = UserDefaults.standard
     let previousArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-    defer {
-      NSApp.appearance = previousAppearance
-      defaults.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
-    }
     var controllers: [OperatorWindowController] = []
     var popovers: [NSPopover] = []
+    defer {
+      // Also runs when a required control is missing or polling times out. Detach
+      // hosting roots before restoring appearance while their controllers are alive.
+      for popover in popovers {
+        popover.close()
+        popover.contentViewController = nil
+      }
+      for controller in controllers {
+        controller.close()
+        controller.window?.contentViewController = nil
+        controller.window?.contentView = nil
+      }
+      NSApp.appearance = previousAppearance
+      defaults.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
+      // Let already-enqueued SwiftUI teardown finish before releasing unowned targets.
+      DispatchQueue.main.async { [controllers, popovers] in
+        withExtendedLifetime((controllers, popovers)) {}
+      }
+    }
     for dark in [true, false] {
       for (tabIndex, tab) in ["text", "playback", "output"].enumerated() {
         for inPopover in [false, true] {
@@ -141,13 +156,14 @@ extension PolishTests {
           } else {
             host = try #require(controller.inspectorItem?.viewController.view)
           }
-          try await Task.sleep(for: .milliseconds(250))
           let name = "\(dark ? "dark" : "light")-\(tab)-\(inPopover ? "popover" : "column")"
           for appearance in [initial, dark ? .aqua : .darkAqua, initial] {
             if appearance != initial || NSApp.appearance?.name != initial {
               NSApp.appearance = NSAppearance(named: appearance)
-              try await Task.sleep(for: .milliseconds(250))
             }
+            guard
+              await settleInspector(host, appearance: appearance, tabIndex: tabIndex, name: name)
+            else { return }
             let controls = nativeControls(in: host)
             let tabs = try #require(controls.compactMap { $0 as? NSSegmentedControl }.first)
             #expect(tabs.selectedSegment == tabIndex, "\(name): intended tab must be visible")
@@ -161,17 +177,33 @@ extension PolishTests {
         }
       }
     }
-    // Tear down hosts and restore appearance while their unowned controller references
-    // are still valid; SwiftUI can enqueue updates even for a closed window.
-    for popover in popovers { popover.contentViewController = nil }
-    for controller in controllers {
-      controller.window?.contentViewController = nil
-      controller.window?.contentView = nil
+  }
+
+  private func settleInspector(
+    _ host: NSView, appearance: NSAppearance.Name, tabIndex: Int, name: String
+  ) async -> Bool {
+    for _ in 0..<2000 {
+      host.layoutSubtreeIfNeeded()
+      let controls = nativeControls(in: host)
+      if let tabs = controls.compactMap({ $0 as? NSSegmentedControl }).first,
+        tabs.selectedSegment == tabIndex,
+        controls.allSatisfy({
+          $0.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
+        })
+      {
+        return true
+      }
+      await mainTurn()
     }
-    NSApp.appearance = previousAppearance
-    defaults.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
-    try await Task.sleep(for: .milliseconds(300))
-    withExtendedLifetime((controllers, popovers)) {}
+    Issue.record(
+      "\(name): controls did not settle to \(appearance.rawValue) in 2000 main queue turns")
+    return false
+  }
+
+  private func mainTurn() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
   }
 
   private func nativeControls(in view: NSView) -> [NSControl] {
