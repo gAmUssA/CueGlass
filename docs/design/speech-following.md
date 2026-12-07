@@ -59,3 +59,62 @@ The wake-phrase follow-up passed `swift test --package-path Packages/CueFlowCore
 ## 2026-10-15 Play/Space and spoken-command retest
 
 The operator reports that both “CueGlass” and “Prompter” prefixes are recognized. On candidate `2c3c25761ea5ea8296efcc341abd2de444476039`, the full independent review found no blocker and verified the Play/Space resume path. GitHub Actions run [38816562330](https://github.com/gAmUssA/CueGlass/actions/runs/38816562330) passed Core/native tests, strict formatting, universal unsigned build, and asset packaging; publishing was skipped. Local logs show 64 Core and 83 native tests passed, and the unsigned universal ReleaseLocal artifact targets macOS 14.0. The operator confirms unprefixed “stop” in the script does not trigger, “CueGlass, stop” stops following, “Prompter, stop take” ends the take, both Play and Space resume spoken Pause without a new microphone prompt, and the remaining macOS 26+ manual acceptance checks are checked. See the manual test plan for the operator-confirmed matrix.
+
+## Revised final at a reread boundary (2026-12-07)
+
+Bean `cueglass-ebst` reproduced a local candidate-selection defect with DemoScript,
+`revisedTokens = [73]`, and reading steps `0..<39`, `39..<74`, `39..<74`. At 22.24 s,
+the first reading's final replaces the incorrect token 73 with “notebook”; two newer
+volatile words (“the lamp”) from the reread remain in the accumulated hypothesis.
+The highest-scoring local alignment ends at token 75 on the isolated “the” (score 11,
+one adjacent ending match). Rejecting that endpoint is correct, but previously it
+also hid the supported phrase ending at token 73 (score 10, five adjacent ending
+matches, two trailing unmatched words). The policy now considers an endpoint with
+the required adjacent matches when the preferred local endpoint lacks them. The
+retry endpoint must never be ahead of the preferred endpoint
+(`supported.scriptEnd <= local.scriptEnd`) and must share both the preferred
+`scriptStart` and `queryStart`. The endpoint bound alone could select a different
+alignment: after `resume(at: 9)`, “flask of you from” followed by correct reading
+of tokens 10–16 advanced to 11 on a separate alignment, opening the window to a
+false advance to 26 at spoken token 12. Matching both starts prevents that retry;
+progress resumes at token 12 one word later without overshoot. The same
+match-count and trailing-word limits still apply; local motion remains forward
+only, and whole-script reacquisition and uniqueness thresholds are unchanged.
+
+The deterministic replay now advances at 22.25 s, reaches 73 at 22.30 s, and jumps
+from 73 to 44 at 23.25 s. Completion latencies change from `[395, nil, 1075]` to
+`[395, 1060, 1075]` ms. No other display sample or decision changes across the 41-take
+regression matrix (verbatim, skip, reread, short repeat, ad-lib, silence, and revised
+partials including every sentence-final token). This restores supported local
+progress under ADR 0007; it does not change a documented contract. This comparison
+is evidence for those 41 takes, not a general claim of no new forward ad-lib motion.
+A supported pair on the same alignment that an isolated endpoint previously
+shadowed can now advance. For example, after token 74, “down the right” can advance
+to 79: “down the” is an adjacent script pair, and the isolated near-match “right”
+to “light” no longer hides it. This is the existing two-adjacent-word rule's accepted
+risk, exposed by recovering supported endpoints. The bound rejects the unrelated
+later endpoints in the review's `106 / folks near you right the`, `13 / the a and a`,
+and `25 / see the right could really` cases; all three now hold. The supported-pair
+trade-off also occurs after manual resume in the tentative state: from 85 or 90,
+“steady pattern know knew” can advance to 95. Its supported “steady pattern” pair
+shares both starts with the preferred “steady pattern [know] knew” alignment, so
+the same-alignment constraint deliberately retains that behavior. These examples
+do not establish safety for arbitrary ad-libs. Pre-existing stale-speech and
+repeated-occurrence local matching issues are tracked separately in `cueglass-chrs`.
+
+The real source requests volatile/fast results and forwards the transcriber's async
+sequence in arrival order, retaining ranges, finality, and the finalization watermark.
+It does not sort finals ahead of newer volatile results. The bounded output stream
+keeps the newest 32 events; the coordinator serially applies accepted script events
+to the same accumulator and policy. A final replaces overlapping volatile words and
+preserves the newer volatile suffix. Thus this merge and local-policy failure can be
+exercised through the app coordinator with an injected source; it is not confined to
+the synthetic generator. Unlike the logical replay, the app permits discontinuous
+jumps only when no volatile words remain, and reevaluates unchanged text when the
+watermark advances. The native regression checks local advancement with a volatile
+suffix, holds the backward seek while it remains volatile, then seeks after finality.
+
+These results do not establish that Apple's recognizer emits this exact wording,
+segmentation, watermark progression or timing with a human reader. No microphone
+capture was performed for this investigation. The replay's 23.25 s backward jump
+must not be presented as an observed or predicted live-app jump time.

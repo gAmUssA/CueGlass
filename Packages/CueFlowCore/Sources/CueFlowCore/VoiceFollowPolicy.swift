@@ -95,8 +95,22 @@ public struct FollowPolicy: Sendable {
           confidence = .locked
           // Advance only on two adjacent matched words, so one coincidental word inside an
           // ad-lib cannot move the display.
-          if local.scriptEnd > position && local.endRun >= 2 {
-            position = local.scriptEnd
+          // A higher-scoring isolated word can extend an otherwise supported phrase.
+          // Keep the original confidence decision, but seek an eligible endpoint before
+          // discarding the whole advance. Keep the retry at or behind the preferred endpoint
+          // on the same script/query alignment, with the same match and trailing-word limits.
+          let supported =
+            local.endRun >= 2
+            ? local
+            : Aligner.align(
+              query: query, script: script, window: window, preferEnd: position + 1,
+              minimumEndRun: 2)
+          if let supported, supported.matches >= needed, supported.trailingUnmatched <= trailing,
+            supported.scriptEnd > position, supported.scriptEnd <= local.scriptEnd,
+            supported.scriptStart == local.scriptStart, supported.queryStart == local.queryStart,
+            supported.endRun >= 2
+          {
+            position = supported.scriptEnd
             return .advance(to: position)
           }
           return .none

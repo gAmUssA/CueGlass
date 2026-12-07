@@ -1510,6 +1510,56 @@ private struct FakeSpeechAssetError: LocalizedError {
     coordinator.stop()
   }
 
+  @Test func lateCorrectedFinalAdvancesWithNewerVolatileRereadWords() async throws {
+    let document = ScriptDocument()
+    document.source = NSAttributedString(string: DemoScript.text)
+    let session = PlaybackSession()
+    session.clock = { 0 }
+    try session.prepare(document)
+    let snapshot = try #require(session.snapshot)
+    let index = ScriptIndex(text: DemoScript.text)
+    try session.updateLayout(
+      end: Double(index.count * 80), paragraphs: [], wordCount: index.count,
+      lineCount: index.count)
+    let table = VoiceLineTable(
+      lines: index.tokens.enumerated().map { offset, token in
+        VoiceLine(utf16Range: token.range, minY: Double(offset) * 80)
+      })
+    let source = FakeVoiceCaptureSource()
+    let coordinator = VoiceFollowCoordinator(
+      session: session, source: source, microphone: FakeMicrophonePermission(.granted),
+      usageDescription: { "Mic for voice." })
+    await coordinator.refreshAvailability()
+    try await start(coordinator, session: session, snapshot: snapshot, table: table, token: 72)
+    defer { coordinator.stop() }
+
+    source.send(
+      transcript("wrote the weather in her zzrevised", startingAt: 0, isFinal: false))
+    source.send(transcript("the lamp", startingAt: 1.5, isFinal: false))
+    source.send(transcript("wrote the weather in her notebook", startingAt: 0))
+    for _ in 0..<400 where session.timeline.voiceCeiling != 5840 {
+      await Task.yield()
+      await mainTurn()
+    }
+    // The final corrects token 73 even with two newer volatile words present.
+    #expect(session.timeline.voiceCeiling == 5840)
+    #expect(session.timeline.anchorPosition == 0)
+
+    source.send(transcript("the lamp needed care before it", startingAt: 1.5, isFinal: false))
+    for _ in 0..<100 {
+      await Task.yield()
+      await mainTurn()
+    }
+    // The app, unlike the logical replay, waits for stable speech before seeking backward.
+    #expect(session.timeline.anchorPosition == 0)
+    source.send(transcript("the lamp needed care before it", startingAt: 1.5))
+    for _ in 0..<400 where session.timeline.anchorPosition != 3520 {
+      await Task.yield()
+      await mainTurn()
+    }
+    #expect(session.timeline.anchorPosition == 3520)
+  }
+
   @Test func volatileTranscriptProgressDoesNotRaiseGlideSpeed() async throws {
     let text = "North wind\ncarries the\nlantern home."
     let document = ScriptDocument()
