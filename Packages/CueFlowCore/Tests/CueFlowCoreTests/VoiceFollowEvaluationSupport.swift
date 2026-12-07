@@ -77,7 +77,8 @@ public struct Recovery: Sendable, Codable, Equatable {
   public var at: Double
   public var fromToken: Int
   public var toToken: Int
-  /// Seconds until the display is within the recovery tolerance; nil if never.
+  /// Seconds until the display is within tolerance during the contiguous reading or its
+  /// bounded recognition tail; nil if it does not recover before that window closes.
   public var seconds: Double?
   /// Script words spoken in the new place before recovery.
   public var words: Int?
@@ -100,8 +101,9 @@ public struct Evaluation: Sendable, Codable, Equatable {
   public var quietFalseMotion: Double
   /// Error just before the next segment for speech segments followed by at least 1 s of quiet.
   public var settledErrors: [Double]
-  /// Seconds from each speech segment's exact end until the display first reaches its last
-  /// token; nil entries never got there (skipped, repeated over, or lost).
+  /// Seconds from each speech segment's exact end until fresh forward motion reaches its last
+  /// token. Negative values are genuine early arrivals; nil means no observed completion
+  /// within the recognition-lag allowance (a held position or a jump past the token does not count).
   public var segmentEndLatencies: [Double?]
   public var recoveries: [Recovery]
   public var backwardMotions: Int
@@ -112,6 +114,15 @@ public struct Evaluation: Sendable, Codable, Equatable {
 }
 
 public enum Evaluator {
+  /// Admit either transcript delivery path and a final one-token glide. Replay delivers
+  /// events before advancing the display on the same tick: the delivery-rounding tick
+  /// also performs the first glide step. Defaults give max(0.3, 1.0) + 2 * 0.05 = 1.1 s.
+  private static func recognizerLagAllowance(step: Double) -> Double {
+    let model = SyntheticOptions()
+    let glideTicks = ceil(1 / (LogicalScroll().maxGlideWordsPerSecond * step))
+    return max(model.volatileLatency, model.finalLatency) + glideTicks * step
+  }
+
   /// Word-level edit distance divided by reference length, over normalized words.
   public static func wordErrorRate(reference: [String], hypothesis: [String]) -> Double {
     guard !reference.isEmpty else { return hypothesis.isEmpty ? 0 : 1 }
@@ -185,6 +196,12 @@ public enum Evaluator {
       return sorted[min(sorted.count - 1, Int((p * Double(sorted.count - 1)).rounded()))]
     }
     let speech = truth.segments.filter { $0.kind == .speech }
+    let recognizerLagAllowance = recognizerLagAllowance(step: step)
+    func continuesReading(_ index: Int) -> Bool {
+      guard index > 0, let previousLast = speech[index - 1].scriptLast else { return false }
+      return speech[index].scriptFirst == previousLast + 1
+        && abs(speech[index].start - speech[index - 1].end) <= 1e-9
+    }
     var settled: [Double] = []
     for segment in speech {
       guard
@@ -198,19 +215,55 @@ public enum Evaluator {
       else { continue }
       settled.append(sample.display - Double(last))
     }
-    let segmentEndLatencies: [Double?] = speech.map { segment in
+    let segmentEndLatencies: [Double?] = speech.enumerated().map { index, segment in
       guard let last = segment.scriptLast else { return nil }
-      return result.samples.first { $0.time >= segment.start && $0.display >= Double(last) - 1e-9 }
-        .map { $0.time - segment.end }
+      let deadline = segment.end + recognizerLagAllowance
+      let target = Double(last) - 1e-9
+      // Retain the preceding reading's identity across annotation-only splits.
+      var runStart = index
+      while continuesReading(runStart) { runStart -= 1 }
+      var returnedToPassage = false
+      for (before, sample) in zip(result.samples, result.samples.dropFirst()) {
+        guard sample.time >= speech[runStart].start, sample.time <= deadline else { continue }
+        if sample.display < before.display && sample.display < target {
+          returnedToPassage = true
+        }
+        // A short intervening reading must not hide an older pending arrival. New text
+        // and expired windows both qualify only when no earlier reading can still supply it.
+        let awaitingEarlierReading = speech[..<runStart].contains { earlier in
+          guard let earlierLast = earlier.scriptLast else { return false }
+          return earlierLast >= last && sample.time <= earlier.end + recognizerLagAllowance
+        }
+        let fresh = !awaitingEarlierReading || returnedToPassage
+        guard fresh, before.time >= segment.start,
+          before.display < target, sample.display >= target,
+          sample.display < Double(last + 1)
+        else { continue }
+        // The display must enter the final token from below during this reading. A sample
+        // already beyond that token is overshoot, not evidence that the passage completed.
+        return sample.time - segment.end
+      }
+      return nil
     }
     var recoveries: [Recovery] = []
     for (index, segment) in speech.enumerated() where index > 0 {
       guard let first = segment.scriptFirst, let previousLast = speech[index - 1].scriptLast,
         first != previousLast + 1
       else { continue }
+      // A truth annotation boundary is not a new recovery opportunity. Follow the entire
+      // uninterrupted, token-contiguous reading and compare against its current position.
+      var runEnd = index
+      while runEnd + 1 < speech.count, continuesReading(runEnd + 1) {
+        runEnd += 1
+      }
+      let deadline = speech[runEnd].end + recognizerLagAllowance
+      let nextStart = runEnd + 1 < speech.count ? speech[runEnd + 1].start : .infinity
       let hit = result.samples.lazy.compactMap { sample -> (Double, Int)? in
-        guard let spoken = truth.position(in: segment, at: sample.time),
-          abs(sample.display - Double(spoken)) <= recoveryTolerance
+        guard sample.time <= deadline, sample.time < nextStart,
+          truth.position(in: segment, at: sample.time) != nil
+        else { return nil }
+        let spoken = truth.spokenPosition(at: sample.time)
+        guard abs(sample.display - Double(spoken)) <= recoveryTolerance
         else { return nil }
         return (sample.time, spoken)
       }.first
