@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the public TestFlight beta link to the README and rebuild the README with a download table, badges and requirements.
 - Raise the build number from 3 to 4 (version stays 0.3.0) so the next TestFlight upload is accepted; build 3 is already in App Store Connect.
 - Add `LSHandlerRank` to both document types (bean cueglass-24q4): `Owner` for CueGlass Script (`io.gamov.cueglass.script`, CueGlass's own type) and `Alternate` for Text Import (`public.plain-text`, `public.rtf`), so CueGlass does not become the default app for every `.txt` and `.rtf`. This removes the cause of the ITMS-90788 warning App Store Connect sent after the first TestFlight upload (build 3, 2026-12-06), which was delivered. That the warning is gone is NOT confirmed: only a new upload can show it, and that upload is NOT RUN. `scripts/check-document-type-ranks.sh` rejects a document type without a valid rank, and `scripts/test-app-store-config.sh` runs it and asserts the built ranks.
 - Link the CueGlass product page (gamov.io/cueglass, with privacy and support pages) from the README, and record the owner's 2026-12-06 decision that the Mac App Store price is 4.99 USD (beans lzu7, nfv9, pili; it was 3.99). The price is not set in App Store Connect yet. ADR 0014 is not rewritten.
