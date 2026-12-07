@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Document external speech-model options for Follow Voice, including streaming, sandbox and privacy constraints, and a proposed WhisperKit base.en spike; no recognizer or dependency is added (bean cueglass-srpv).
 - Configure iCloud Documents for `ReleaseAppStore` with the proposed `iCloud.io.gamov.cueglass` container, a dedicated Info.plist and iCloud entitlements (proposed ADR 0018, bean cueglass-e6tb). Add unsigned App Store/Local configuration guards and regression cases. The owner must register the container, enable iCloud Documents on the app ID and regenerate the App Store profile before export; no signed iCloud build, two-Mac sync or conflict recovery is verified. Local builds remain iCloud-free.
 - Add the public TestFlight beta link to the README and rebuild the README with a download table, badges and requirements.
 - Raise the build number from 4 to 5 (version stays 0.3.0) for the first upload with iCloud Documents; build 4 is already in App Store Connect.
