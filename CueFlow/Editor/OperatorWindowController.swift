@@ -31,7 +31,6 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var calibrated = false
   @Published var selectedDisplay = ""
   @Published var displays: [String] = []
-  @Published var darkAppearance = false
   @Published var active = false
   @Published var running = false
   @Published var pending = false
@@ -114,11 +113,9 @@ private enum CameraDockReturnSurface {
 
 }
 @MainActor final class DropEditor: NSTextView {
-  var onAppearanceChange: ((Bool) -> Void)?
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     refreshAppearanceRendering()
-    onAppearanceChange?(effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
   }
   /// Re-applies display-only colors to every stored run; TextKit 2 does not
   /// re-run the validator for fragments it has already laid out.
@@ -402,7 +399,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     editor.autoresizingMask = [.width]
     editor.textContainer?.widthTracksTextView = true
     editor.textContainer?.heightTracksTextView = false
-    editor.onAppearanceChange = { [weak self] in self?.state.darkAppearance = $0 }
     editor.textContainerInset = CGSize(width: 32, height: 24)
     editor.delegate = self
     editor.font = .systemFont(ofSize: 15)

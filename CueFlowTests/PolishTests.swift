@@ -1,5 +1,6 @@
 import AppKit
 import CueFlowCore
+import SwiftUI
 import Testing
 
 @testable import CueFlow
@@ -85,5 +86,96 @@ import Testing
     #expect(
       OperatorWindowController.presentOnOperatorScreenNotice
         == "This screen will be covered. Press Escape or choose Stop Presenting to return.")
+  }
+}
+
+extension PolishTests {
+  /// Set appearance BEFORE constructing the editor/window. Inspect the actual native
+  /// controls inside SwiftUI: a Light colorScheme override changes their appearance
+  /// even when the hosting view itself correctly inherits Dark from AppKit.
+  @Test func inspectorAppearanceAtLaunchAndAfterSwitching() async throws {
+    let previousAppearance = NSApp.appearance
+    let defaults = UserDefaults.standard
+    let previousArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    defer {
+      NSApp.appearance = previousAppearance
+      defaults.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
+    }
+    var controllers: [OperatorWindowController] = []
+    var popovers: [NSPopover] = []
+    for dark in [true, false] {
+      for (tabIndex, tab) in ["text", "playback", "output"].enumerated() {
+        for inPopover in [false, true] {
+          var arguments = previousArguments
+          arguments["inspectorTab"] = tab
+          arguments["inspectorCollapsed"] = false
+          defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+          let initial: NSAppearance.Name = dark ? .darkAqua : .aqua
+          NSApp.appearance = NSAppearance(named: initial)
+          let document = ScriptDocument()
+          let controller = OperatorWindowController(
+            document: document,
+            voiceCapabilityOverride: .init(majorVersion: 14, speechTranscriberAvailable: false))
+          controllers.append(controller)
+          let window = try #require(controller.window)
+          let content = try #require(window.contentView)
+          window.makeKeyAndOrderFront(nil)
+          window.makeFirstResponder(nil)
+          let popover = NSPopover()
+          popover.animates = false
+          popovers.append(popover)
+          defer {
+            popover.close()
+            controller.close()
+          }
+          let host: NSView
+          if inPopover {
+            popover.behavior = .applicationDefined
+            popover.contentSize = CGSize(width: 300, height: 640)
+            let hosting = NSHostingController(
+              rootView: OperatorControls(state: controller.state, controller: controller))
+            popover.contentViewController = hosting
+            popover.show(
+              relativeTo: content.bounds, of: content, preferredEdge: .minX)
+            host = hosting.view
+          } else {
+            host = try #require(controller.inspectorItem?.viewController.view)
+          }
+          try await Task.sleep(for: .milliseconds(250))
+          let name = "\(dark ? "dark" : "light")-\(tab)-\(inPopover ? "popover" : "column")"
+          for appearance in [initial, dark ? .aqua : .darkAqua, initial] {
+            if appearance != initial || NSApp.appearance?.name != initial {
+              NSApp.appearance = NSAppearance(named: appearance)
+              try await Task.sleep(for: .milliseconds(250))
+            }
+            let controls = nativeControls(in: host)
+            let tabs = try #require(controls.compactMap { $0 as? NSSegmentedControl }.first)
+            #expect(tabs.selectedSegment == tabIndex, "\(name): intended tab must be visible")
+            for control in controls {
+              #expect(
+                control.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance,
+                "\(name): \(type(of: control)) must follow \(appearance.rawValue)")
+            }
+            print("APPEARANCE \(name) \(appearance.rawValue): \(controls.count) native controls")
+          }
+        }
+      }
+    }
+    // Tear down hosts and restore appearance while their unowned controller references
+    // are still valid; SwiftUI can enqueue updates even for a closed window.
+    for popover in popovers { popover.contentViewController = nil }
+    for controller in controllers {
+      controller.window?.contentViewController = nil
+      controller.window?.contentView = nil
+    }
+    NSApp.appearance = previousAppearance
+    defaults.setVolatileDomain(previousArguments, forName: UserDefaults.argumentDomain)
+    try await Task.sleep(for: .milliseconds(300))
+    withExtendedLifetime((controllers, popovers)) {}
+  }
+
+  private func nativeControls(in view: NSView) -> [NSControl] {
+    ((view as? NSControl).map { [$0] } ?? [])
+      + view.subviews.flatMap { nativeControls(in: $0) }
   }
 }

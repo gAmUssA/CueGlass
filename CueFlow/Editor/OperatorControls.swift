@@ -67,7 +67,7 @@ struct OperatorControls: View {
       .formStyle(.grouped)
       .scrollContentBackground(.hidden)
     }
-    .environment(\.colorScheme, state.darkAppearance ? .dark : .light)
+    // Inherit the hosting view’s appearance, including the first frame and popovers.
     .font(.system(size: 13)).controlSize(.small)
     .onChange(of: state.countdown) { controller.saveOperatorPreferences() }
     .onChange(of: state.hideControls) { controller.saveOperatorPreferences() }

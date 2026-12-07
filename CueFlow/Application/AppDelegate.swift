@@ -6,6 +6,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 {
   var documents: CueFlowDocumentController?
   func applicationWillFinishLaunching(_ notification: Notification) {
+    // Set diagnostic appearance before AppKit can create an untitled document.
+    if ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_CHECK"] == "1" {
+      let dark = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_APPEARANCE"] == "dark"
+      NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    }
     documents = CueFlowDocumentController()
     buildMenu()
   }
@@ -205,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 }
 
 extension AppDelegate {
-  /// Explicit developer diagnostic: cached AppKit rendering, never screen-capture proof.
+  /// Developer diagnostic: one launch appearance, cached renders and optional window screenshots.
   func captureVisualEvidence() async {
     guard let directory = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_ARTIFACTS"],
       let controller = NSDocumentController.shared.documents.first?.windowControllers.first
@@ -224,8 +229,11 @@ extension AppDelegate {
             .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor,
             .paragraphStyle: ScriptDocument.newParagraphStyle(),
           ]))
-      for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        window.appearance = NSAppearance(named: appearance)
+      // One appearance per launch: toggling this window here masked cold-launch bugs.
+      let name =
+        window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        ? "dark" : "light"
+      do {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nil)
@@ -275,6 +283,21 @@ extension AppDelegate {
             try png.write(
               to: URL(fileURLWithPath: directory).appendingPathComponent(
                 "actual-launched-cache-\(Int(width))-\(name)-\(take).png"))
+            if ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_SCREENSHOTS"] == "1" {
+              let capture = Process()
+              capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+              capture.arguments = [
+                "-x", "-o", "-l", String(window.windowNumber),
+                URL(fileURLWithPath: directory).appendingPathComponent(
+                  "launched-screen-\(Int(width))-\(name)-\(take).png"
+                ).path,
+              ]
+              try capture.run()
+              capture.waitUntilExit()
+              print(
+                "VISUAL screen capture exit=\(capture.terminationStatus) window=\(window.windowNumber)"
+              )
+            }
             for (label, direct) in [
               ("editor", controller.editor as NSView),
               ("takebar", controller.takeBar ?? controller.stageView),
