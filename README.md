@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/branding/cueglass-icon-1024-v1.png" alt="CueGlass app icon" width="128" height="128"></p>
+
 <h1 align="center">CueGlass</h1>
 
 <p align="center"><strong>Your script, at eye level.</strong><br>A native macOS teleprompter for talks, presentations, and recordings.</p>
