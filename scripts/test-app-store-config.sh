@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# PROVISIONAL check of the ReleaseAppStore configuration (ADR 0016; entitlements from proposed ADR 0015).
+# PROVISIONAL check of the ReleaseAppStore configuration (ADR 0016; entitlements from proposed ADRs 0015 and 0018).
 # Builds the configuration unsigned, then asserts bundle id, entitlement keys, hardened runtime and Info.plist keys.
 # An unsigned build embeds no entitlements, so the entitlements file is read from CODE_SIGN_ENTITLEMENTS.
 # Also checks that fastlane/Fastfile references only SharedValues constants fastlane defines,
@@ -21,27 +21,30 @@ DOCUMENT_RANK_CHECK="scripts/check-document-type-ranks.sh"
 HISTORICAL_INFO_PLIST_COMMIT="87186a7e3d0b036053d94c7832a480fb7d430ea9"
 # The last commit whose Info.plist had no LSHandlerRank on either document type (ITMS-90788).
 HISTORICAL_RANKLESS_INFO_PLIST_COMMIT="d8bc97bb7c8beccf51ea8ad6d74a195ac08f6422"
-EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
+EXPECTED_BOOLEAN_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
+
+EXPECTED_KEYS=$(printf '%s\n' "$EXPECTED_BOOLEAN_KEYS" com.apple.developer.icloud-container-identifiers \
+  com.apple.developer.ubiquity-container-identifiers com.apple.developer.icloud-services | sort)
 
 fail() {
   echo "FAIL: $*" >&2
   return 1
 }
 
-# Succeeds only when the entitlements file holds exactly the three expected keys, each true.
+# Requires exactly the six proposed keys; sandbox values are true. The iCloud checker validates the arrays.
 check_entitlements() {
   local file="$1" keys key value
   [[ -f "$file" ]] || { fail "entitlements file not found: $file — check CODE_SIGN_ENTITLEMENTS in Configuration/AppStore.xcconfig"; return 1; }
   keys="$(plutil -p "$file" | sed -n 's/^  "\(.*\)" => .*/\1/p' | sort)" \
     || { fail "cannot read $file as a property list"; return 1; }
   if [[ "$keys" != "$EXPECTED_KEYS" ]]; then
-    fail "entitlement keys in $file differ from the expected three (get-task-allow and extras are rejected). Got:"$'\n'"$keys"
+    fail "entitlement keys in $file differ from the expected six (get-task-allow and extras are rejected). Got:"$'\n'"$keys"
     return 1
   fi
   while IFS= read -r key; do
     value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$file")"
     [[ "$value" == "true" ]] || { fail "$key is $value, expected true"; return 1; }
-  done <<<"$EXPECTED_KEYS"
+  done <<<"$EXPECTED_BOOLEAN_KEYS"
 }
 
 setting() {
@@ -618,6 +621,23 @@ check_built_document_type_ranks() {
   done < <(git ls-files 'Configuration/*plist*')
 }
 
+check_icloud_configurations() {
+  local repo_root="$1" plist="$2" entitlements="$3" config local_plist local_entitlements
+  scripts/check-icloud-config.sh app-store "$plist" "$entitlements"
+  for config in DebugLocal ReleaseLocal; do
+    SETTINGS="$(xcodebuild -project CueFlow.xcodeproj -scheme CueFlow -configuration "$config" \
+      -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/AppStore -showBuildSettings)"
+    local_entitlements="$repo_root/$(setting CODE_SIGN_ENTITLEMENTS)"
+    xcodebuild -project CueFlow.xcodeproj -scheme CueFlow -configuration "$config" \
+      -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/AppStore \
+      CODE_SIGNING_ALLOWED=NO build >/dev/null
+    local_plist="$repo_root/.build/AppStore/Build/Products/$config/CueGlass.app/Contents/Info.plist"
+    scripts/check-icloud-config.sh local "$local_plist" "$local_entitlements"
+    scripts/test-icloud-config.sh "$plist" "$entitlements" "$local_plist" "$local_entitlements" \
+      "$repo_root/.build/app-store-config-negative/icloud-$config"
+  done
+}
+
 main() {
   local repo_root products app entitlements plist
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -629,9 +649,11 @@ main() {
   expect_equal "ENABLE_HARDENED_RUNTIME" "$(setting ENABLE_HARDENED_RUNTIME)" "YES"
   expect_equal "CODE_SIGN_INJECT_BASE_ENTITLEMENTS" "$(setting CODE_SIGN_INJECT_BASE_ENTITLEMENTS)" "NO"
   expect_equal "CODE_SIGN_ENTITLEMENTS" "$(setting CODE_SIGN_ENTITLEMENTS)" "CueFlow/Resources/CueFlow-AppStore.entitlements"
+  expect_equal "CUEFLOW_ICLOUD_CONTAINER" "$(setting CUEFLOW_ICLOUD_CONTAINER)" "iCloud.io.gamov.cueglass"
+  expect_equal "INFOPLIST_FILE" "$(setting INFOPLIST_FILE)" "Configuration/Info-AppStore.plist"
   entitlements="$repo_root/$(setting CODE_SIGN_ENTITLEMENTS)"
   check_entitlements "$entitlements"
-  echo "ok: entitlements are exactly the three provisional keys"
+  echo "ok: entitlements are exactly the six provisional keys"
   negative_cases "$repo_root/.build/app-store-config-negative" "$entitlements"
   check_fastfile_shared_values "$repo_root" "$repo_root/.build/app-store-config-negative"
   check_fastfile_manual_signing "$repo_root" "$repo_root/.build/app-store-config-negative"
@@ -652,6 +674,7 @@ main() {
   check_built_document_type "$repo_root/.build/app-store-config-negative" "$plist"
   check_built_document_type_ranks "$repo_root" "$repo_root/.build/app-store-config-negative" "$plist" \
     "$repo_root/$(setting INFOPLIST_FILE)"
+  check_icloud_configurations "$repo_root" "$plist" "$entitlements"
   echo "PASS: ReleaseAppStore configuration (unsigned build; signing and App Store validation NOT RUN)"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
