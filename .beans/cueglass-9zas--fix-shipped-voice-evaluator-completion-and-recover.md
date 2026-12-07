@@ -1,11 +1,11 @@
 ---
 # cueglass-9zas
 title: 'Fix shipped voice evaluator completion and recovery (issue #10)'
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-07T18:49:42Z
-updated_at: 2026-12-07T19:54:09Z
+updated_at: 2026-12-07T20:16:58Z
 ---
 
 Address GitHub issue #10 findings 2 and 3 in shipped test support only.
@@ -15,7 +15,7 @@ Address GitHub issue #10 findings 2 and 3 in shipped test support only.
 - [x] Fix completion attribution and bound recovery, including the last speech segment.
 - [x] Run focused and full core tests, formatting, and beans checks; report existing failures without loosening assertions.
 - [x] Commit changes and write developer report.
-- [ ] Lead acceptance.
+- [x] Lead acceptance (shipped with the forward-slip finding deferred to cueglass-8p5u, operator approved).
 
 Constraints: no app source, Experiments, workflow, README, site, or issue edits. Leave this bug in progress for lead acceptance.
 
