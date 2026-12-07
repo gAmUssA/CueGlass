@@ -1,7 +1,7 @@
 ---
 # cueglass-6n5m
 title: Fix inspector contrast when launching in Dark appearance
-status: in-progress
+status: completed
 type: bug
 priority: high
 created_at: 2026-12-07T22:23:37Z
@@ -14,7 +14,7 @@ TestFlight tester report: build 4 or 5 launched in macOS Dark appearance shows n
 - [x] Investigate override history and fix root cause; cover both themes, live changes, all tabs, column and popover.
 - [x] Audit other surfaces and capture before/after Dark and Light PNGs.
 - [x] Run checks, add changelog, and commit candidate.
-- [ ] Lead acceptance.
+- [x] Lead acceptance.
 
 Baseline native render test reproduces black inspector headings/tabs in a window created after setting NSApp.appearance to Dark. The October c61b656 override and editor callback have no special documented inspector contract; the Quiet Studio design says operator UI follows system appearance. Removing the redundant proxy allows each native host to supply appearance. Before PNGs are under .build/darkmode/before. Initial harness run exposed delayed SwiftUI unowned-controller teardown; retain test controllers through rendering. No machine appearance setting changed.
 
