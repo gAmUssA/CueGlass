@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fix Follow Voice holding one word short when a late corrected result is followed by a coincidental word from a reread; keep the recovered endpoint on the preferred script/query alignment and at or before its endpoint, and preserve the existing match and jump safeguards (bean cueglass-ebst).
-
+- Mark the `Experiments/VoiceFollow` prototype as frozen historical evidence and list its unfixed findings (issue #10).
 - Update fastlane to 2.242.0 and keep the lockfile installable on Ruby 3.2.2; `mac beta` and `mac release` are NOT RUN on this version.
 - Document external speech-model options for Follow Voice, including streaming, sandbox and privacy constraints, and a proposed WhisperKit base.en spike; no recognizer or dependency is added (bean cueglass-srpv).
 - Configure iCloud Documents for `ReleaseAppStore` with the proposed `iCloud.io.gamov.cueglass` container, a dedicated Info.plist and iCloud entitlements (proposed ADR 0018, bean cueglass-e6tb). Add unsigned App Store/Local configuration guards and regression cases. The owner must register the container, enable iCloud Documents on the app ID and regenerate the App Store profile before export; no signed iCloud build, two-Mac sync or conflict recovery is verified. Local builds remain iCloud-free.
