@@ -34,11 +34,13 @@
 			<string>CueGlass Script</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
 			<key>NSDocumentClass</key>
 			<string>$(PRODUCT_MODULE_NAME).ScriptDocument</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.example.cueflow.script</string>
+				<string>io.gamov.cueglass.script</string>
 			</array>
 		</dict>
 		<dict>
@@ -46,6 +48,8 @@
 			<string>Text Import</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
 			<key>NSDocumentClass</key>
 			<string>$(PRODUCT_MODULE_NAME).ScriptDocument</string>
 			<key>LSItemContentTypes</key>
@@ -59,7 +63,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.example.cueflow.script</string>
+			<string>io.gamov.cueglass.script</string>
 			<key>UTTypeDescription</key>
 			<string>CueGlass Script</string>
 			<key>UTTypeConformsTo</key>

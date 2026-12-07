@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-10-14T13:34:22Z
-updated_at: 2026-11-28T19:20:35Z
+updated_at: 2026-11-28T21:08:00Z
 parent: cueglass-gzi5
 blocked_by:
     - cueglass-aeqt
@@ -27,7 +27,7 @@ Signed and notarized distribution is the largest install-trust gap versus CueNot
 
 ## Operator decision (2026-11-03)
 
-Publish on the Mac App Store at 3.99 USD to cover the Apple Developer fee (also needed for notarization of the direct download). The source stays free and MIT. Needs the sandbox spike first, see the epic.
+Publish on the Mac App Store at 4.99 USD (owner decision 2026-12-06; was 3.99) to cover the Apple Developer fee (also needed for notarization of the direct download). The source stays free and MIT. Needs the sandbox spike first, see the epic.
 
 ## Update (2026-11-03)
 
@@ -48,3 +48,11 @@ Done in ADR 0016 (proposed): ReleaseAppStore configuration with bundle identifie
 ## Progress (2026-11-28, build-settings half)
 
 This bean stays in progress. OBSERVED on the owner's Mac, not re-run here: a one-off manual export produced a signed package. That package is not validated, uploaded, or reviewed. App Store Connect validation, TestFlight, review, and the ADR 0015 hardware rows are NOT RUN.
+
+## Progress (2026-11-28, committed mac build lane)
+
+This bean stays in progress, with the same blocked_by list. OBSERVED, recorded from the lead's run on the owner's Mac and not re-run in this change. On 2026-11-28 the committed lane `bundle exec fastlane mac build` ran from the shared checkout at main a8af03c (Xcode 27.1 build 27A9275, Ruby 3.2.2 via rbenv, fastlane 2.241.2). The owner's Apple Distribution and installer certificates and the Mac App Store profile named CueGlass Mac App Store were installed, and the owner's keychain approvals for the certificate keys were already given. The lane exited 0 and wrote fastlane/build/CueGlass.pkg (4,885,456 bytes). `pkgutil --check-signature` showed it signed by 3rd Party Mac Developer Installer: Viktor Gamov (3ZMBGR95M8), certificate expiring 2027-11-28. The run used no App Store Connect key. This run is the committed lane, not the earlier one-off export. The package is not validated, uploaded, reviewed, or notarized.
+
+OBSERVED 2026-12-06, recorded from the lead's runs on the owner's Mac. `bundle exec fastlane mac beta` ran from the shared checkout three times. (1) Before the app record existed: the package built and was signed, then `upload_to_testflight` stopped with "Couldn't find app 'io.gamov.cueglass'". (2) After the owner created the App Store Connect app record (macOS, bundle id `io.gamov.cueglass`, name "CueGlass: Teleprompter for Mac", SKU `cueglass-mac`; the name "CueGlass" was already taken): the upload reached App Store Connect and was rejected with error 90847, because the `.cueflow` document type used a `com.example.` identifier (fixed by ADR 0017, PR 25). (3) At main `bad7f70`: exit 0 with "Successfully uploaded package to App Store Connect". The lane skips waiting for build processing, so processing, TestFlight availability, validation results from Apple's later checks, and review are NOT confirmed. The owner's App Store Connect API key authenticated and the upload was accepted; that shows this key is enough to upload, not which role is the minimum.
+
+NOT RUN: mac release, confirmation that the build processed and appears in TestFlight, and review. Notarization is not a step of this path. The minimum App Store Connect role needed for upload is unconfirmed.

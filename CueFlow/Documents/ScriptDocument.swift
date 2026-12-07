@@ -3,7 +3,7 @@ import CueFlowCore
 import os
 
 @MainActor final class ScriptDocument: NSDocument {
-  static let nativeType = "com.example.cueflow.script"
+  static let nativeType = "io.gamov.cueglass.script"
   static let replaced = Notification.Name("CueFlowDocumentReplaced")
   var source = NSAttributedString(
     string:

@@ -17,8 +17,8 @@
 <key>NSHumanReadableCopyright</key><string>CueGlass prototype</string>
 <key>CueFlowICloudContainerIdentifier</key><string>$(CUEFLOW_ICLOUD_CONTAINER)</string>
 <key>CFBundleDocumentTypes</key><array>
-<dict><key>CFBundleTypeName</key><string>CueGlass Script</string><key>CFBundleTypeRole</key><string>Editor</string><key>NSDocumentClass</key><string>$(PRODUCT_MODULE_NAME).ScriptDocument</string><key>LSItemContentTypes</key><array><string>com.example.cueflow.script</string></array></dict>
-<dict><key>CFBundleTypeName</key><string>Text Import</string><key>CFBundleTypeRole</key><string>Viewer</string><key>NSDocumentClass</key><string>$(PRODUCT_MODULE_NAME).ScriptDocument</string><key>LSItemContentTypes</key><array><string>public.plain-text</string><string>public.rtf</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>CueGlass Script</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Owner</string><key>NSDocumentClass</key><string>$(PRODUCT_MODULE_NAME).ScriptDocument</string><key>LSItemContentTypes</key><array><string>io.gamov.cueglass.script</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>Text Import</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>NSDocumentClass</key><string>$(PRODUCT_MODULE_NAME).ScriptDocument</string><key>LSItemContentTypes</key><array><string>public.plain-text</string><string>public.rtf</string></array></dict>
 </array>
-<key>UTExportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>com.example.cueflow.script</string><key>UTTypeDescription</key><string>CueGlass Script</string><key>UTTypeConformsTo</key><array><string>public.json</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>cueflow</string></array></dict></dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>io.gamov.cueglass.script</string><key>UTTypeDescription</key><string>CueGlass Script</string><key>UTTypeConformsTo</key><array><string>public.json</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>cueflow</string></array></dict></dict></array>
 </dict></plist>

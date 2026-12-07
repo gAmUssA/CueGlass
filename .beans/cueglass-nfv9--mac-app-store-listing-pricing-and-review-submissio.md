@@ -15,6 +15,6 @@ blocked_by:
 App Store Connect record: name, subtitle, description, privacy answers (camera, microphone, speech, no data collected), price 3.99 USD, age rating, review notes explaining the camera dock and voice follow, screenshots from s9u0, submit for review.
 
 - [ ] Listing metadata and privacy
-- [ ] Price tier 3.99 USD
+- [ ] Price tier 4.99 USD (owner decision 2026-12-06; was 3.99; not yet set in App Store Connect)
 - [ ] Upload build via fastlane deliver
 - [ ] Submit and handle review feedback
