@@ -3,6 +3,44 @@ import Testing
 
 @Suite struct VoiceFollowRevisedFinalTests {
   @Test(arguments: [
+    (9, "flask of you from"),
+    (28, "needed care you it"),
+    (48, "checked the you trimmed"),
+    (68, "light turned you over"),
+    (113, "stayed awake you to"),
+    (121, "distant engines you morning"),
+  ])
+  func resumedReadingNeverRunsAheadThroughAnotherAlignment(position: Int, adlib: String) {
+    let script = ScriptIndex(text: DemoScript.text)
+    var policy = FollowPolicy(script: script)
+    policy.resume(at: position, now: 0)
+    var words: [RecognizedWord] = []
+    for text in adlib.split(separator: " ") {
+      let start = Double(words.count)
+      words.append(
+        RecognizedWord(text: String(text), start: start, end: start + 0.2, confidence: 1))
+      _ = policy.update(hypothesis: words)
+    }
+    var positions: [Int] = []
+    var jumps: [FollowDecision] = []
+    for index in (position + 1)...(position + 7) {
+      let start = Double(words.count)
+      words.append(
+        RecognizedWord(
+          text: script.tokens[index].text, start: start, end: start + 0.2, confidence: 1))
+      let decision = policy.update(hypothesis: words)
+      if case .jump = decision { jumps.append(decision) }
+      positions.append(policy.position)
+      #expect(policy.position <= index, "Display ran ahead while reading token \(index)")
+    }
+    #expect(policy.position == position + 7)
+    #expect(jumps.isEmpty)
+    if position == 9 {
+      #expect(positions == [9, 9, 12, 13, 14, 15, 16])
+    }
+  }
+
+  @Test(arguments: [
     (106, "folks near you right the"),
     (13, "the a and a"),
     (25, "see the right could really"),

@@ -72,8 +72,12 @@ also hid the supported phrase ending at token 73 (score 10, five adjacent ending
 matches, two trailing unmatched words). The policy now considers an endpoint with
 the required adjacent matches when the preferred local endpoint lacks them. The
 retry endpoint must never be ahead of the preferred endpoint
-(`supported.scriptEnd <= local.scriptEnd`); it recovers earlier supported progress
-instead of choosing a later reading elsewhere in the local window. The same
+(`supported.scriptEnd <= local.scriptEnd`) and must share both the preferred
+`scriptStart` and `queryStart`. The endpoint bound alone could select a different
+alignment: after `resume(at: 9)`, “flask of you from” followed by correct reading
+of tokens 10–16 advanced to 11 on a separate alignment, opening the window to a
+false advance to 26 at spoken token 12. Matching both starts prevents that retry;
+progress resumes at token 12 one word later without overshoot. The same
 match-count and trailing-word limits still apply; local motion remains forward
 only, and whole-script reacquisition and uniqueness thresholds are unchanged.
 
@@ -90,7 +94,13 @@ to 79: “down the” is an adjacent script pair, and the isolated near-match �
 to “light” no longer hides it. This is the existing two-adjacent-word rule's accepted
 risk, exposed by recovering supported endpoints. The bound rejects the unrelated
 later endpoints in the review's `106 / folks near you right the`, `13 / the a and a`,
-and `25 / see the right could really` cases; all three now hold.
+and `25 / see the right could really` cases; all three now hold. The supported-pair
+trade-off also occurs after manual resume in the tentative state: from 85 or 90,
+“steady pattern know knew” can advance to 95. Its supported “steady pattern” pair
+shares both starts with the preferred “steady pattern [know] knew” alignment, so
+the same-alignment constraint deliberately retains that behavior. These examples
+do not establish safety for arbitrary ad-libs. Pre-existing stale-speech and
+repeated-occurrence local matching issues are tracked separately in `cueglass-chrs`.
 
 The real source requests volatile/fast results and forwards the transcriber's async
 sequence in arrival order, retaining ranges, finality, and the finalization watermark.
