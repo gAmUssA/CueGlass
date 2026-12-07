@@ -77,8 +77,8 @@ public struct Recovery: Sendable, Codable, Equatable {
   public var at: Double
   public var fromToken: Int
   public var toToken: Int
-  /// Seconds until the display is within the recovery tolerance during this speech segment,
-  /// including its exact end; nil if it does not recover by then.
+  /// Seconds until the display is within tolerance during the contiguous reading or its
+  /// bounded recognition tail; nil if it does not recover before that window closes.
   public var seconds: Double?
   /// Script words spoken in the new place before recovery.
   public var words: Int?
@@ -103,7 +103,7 @@ public struct Evaluation: Sendable, Codable, Equatable {
   public var settledErrors: [Double]
   /// Seconds from each speech segment's exact end until fresh forward motion reaches its last
   /// token. Negative values are genuine early arrivals; nil means no observed completion
-  /// before the next skip/reread (a held position or a jump past the token does not count).
+  /// within the recognition-lag allowance (a held position or a jump past the token does not count).
   public var segmentEndLatencies: [Double?]
   public var recoveries: [Recovery]
   public var backwardMotions: Int
@@ -114,6 +114,10 @@ public struct Evaluation: Sendable, Codable, Equatable {
 }
 
 public enum Evaluator {
+  /// Default replay completions lag audio by up to 0.395 s. Half a second includes that
+  /// measured lag plus two 0.05 s replay ticks, without an unbounded post-speech search.
+  public static let recognizerLagAllowance = 0.5
+
   /// Word-level edit distance divided by reference length, over normalized words.
   public static func wordErrorRate(reference: [String], hypothesis: [String]) -> Double {
     guard !reference.isEmpty else { return hypothesis.isEmpty ? 0 : 1 }
@@ -201,17 +205,20 @@ public enum Evaluator {
       settled.append(sample.display - Double(last))
     }
     let segmentEndLatencies: [Double?] = speech.enumerated().map { index, segment in
-      guard let last = segment.scriptLast else { return nil }
-      // Allow ordinary recognition/display lag across contiguous speech, but do not credit
-      // a later reading after the speaker has skipped or repeated a passage.
-      let nextDiscontinuity = speech.indices.dropFirst(index + 1).first {
-        guard let previousLast = speech[$0 - 1].scriptLast else { return true }
-        return speech[$0].scriptFirst != previousLast + 1
-      }
-      let deadline = nextDiscontinuity.map { speech[$0].start } ?? .infinity
+      guard let first = segment.scriptFirst, let last = segment.scriptLast else { return nil }
+      let deadline = segment.end + recognizerLagAllowance
       let target = Double(last) - 1e-9
+      let isReread = index > 0 && first <= (speech[index - 1].scriptLast ?? -1)
+      var enteredReading = !isReread
       for (before, sample) in zip(result.samples, result.samples.dropFirst()) {
-        guard before.time >= segment.start, sample.time < deadline,
+        guard sample.time >= segment.start, sample.time <= deadline else { continue }
+        // A delayed final advance from the previous reading is not a reread. Require
+        // an observed backward return below the final token before crediting a reread.
+        // Reacquisition can land several words past the first token (the real replay does).
+        if sample.display < before.display && sample.display < target {
+          enteredReading = true
+        }
+        guard enteredReading, before.time >= segment.start,
           before.display < target, sample.display >= target,
           sample.display < Double(last + 1)
         else { continue }
@@ -226,10 +233,24 @@ public enum Evaluator {
       guard let first = segment.scriptFirst, let previousLast = speech[index - 1].scriptLast,
         first != previousLast + 1
       else { continue }
+      // A truth annotation boundary is not a new recovery opportunity. Follow the entire
+      // uninterrupted, token-contiguous reading and compare against its current position.
+      var runEnd = index
+      while runEnd + 1 < speech.count,
+        let last = speech[runEnd].scriptLast,
+        speech[runEnd + 1].scriptFirst == last + 1,
+        abs(speech[runEnd + 1].start - speech[runEnd].end) <= 1e-9
+      {
+        runEnd += 1
+      }
+      let deadline = speech[runEnd].end + recognizerLagAllowance
+      let nextStart = runEnd + 1 < speech.count ? speech[runEnd + 1].start : .infinity
       let hit = result.samples.lazy.compactMap { sample -> (Double, Int)? in
-        guard sample.time <= segment.end,
-          let spoken = truth.position(in: segment, at: sample.time),
-          abs(sample.display - Double(spoken)) <= recoveryTolerance
+        guard sample.time <= deadline, sample.time < nextStart,
+          truth.position(in: segment, at: sample.time) != nil
+        else { return nil }
+        let spoken = truth.spokenPosition(at: sample.time)
+        guard abs(sample.display - Double(spoken)) <= recoveryTolerance
         else { return nil }
         return (sample.time, spoken)
       }.first
