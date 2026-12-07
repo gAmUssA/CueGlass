@@ -67,6 +67,8 @@ import Testing
     ]
     let evaluation = evaluate([(0, -1), (2, 1), (4, 1), (4.25, 0), (6, 3)], segments: segments)
     #expect(evaluation.segmentEndLatencies == [nil, 0])
+    let stalled = evaluate([(0, -1), (2, 1), (4, 1), (6, 3)], segments: segments)
+    #expect(stalled.segmentEndLatencies == [nil, 0])
   }
 
   @Test func recoveryRemainsBoundedForLastSegment() {
@@ -74,7 +76,7 @@ import Testing
       TruthSegment(kind: .speech, start: 0, end: 2, scriptFirst: 0, scriptLast: 1),
       TruthSegment(kind: .speech, start: 4, end: 6, scriptFirst: 6, scriptLast: 7),
     ]
-    let late = evaluate([(0, -1), (4, 1), (6, 1), (6.75, 7)], segments: segments)
+    let late = evaluate([(0, -1), (4, 1), (6, 1), (7.25, 7)], segments: segments)
     #expect(
       late.recoveries == [Recovery(at: 4, fromToken: 1, toToken: 6, seconds: nil, words: nil)])
 
@@ -97,8 +99,12 @@ import Testing
     let returnedAtStart = evaluate(
       [(0, -1), (1.75, 3), (2, 1), (4.25, 3)], segments: segments)
     #expect(returnedAtStart.segmentEndLatencies == [-0.25, 0.25])
-    let tooLate = evaluate([(0, -1), (2, 2), (2.75, 3), (4, 3)], segments: segments)
+    let tooLate = evaluate([(0, -1), (2, 2), (4, 2), (5.25, 3)], segments: segments)
     #expect(tooLate.segmentEndLatencies == [nil, nil])
+    let delayedPrevious = evaluate([(0, -1), (2, 2), (2.75, 3), (4, 3)], segments: segments)
+    #expect(delayedPrevious.segmentEndLatencies == [0.75, nil])
+    let afterPreviousWindow = evaluate([(0, -1), (2, 2), (3.25, 3), (4, 3)], segments: segments)
+    #expect(afterPreviousWindow.segmentEndLatencies == [nil, -0.75])
     let oneWordReread = [
       segments[0], TruthSegment(kind: .speech, start: 2, end: 3, scriptFirst: 3, scriptLast: 3),
     ]
@@ -109,7 +115,7 @@ import Testing
     #expect(oneWordReturned.segmentEndLatencies == [0.5, 0.25])
   }
 
-  @Test func recoveryAllowsHalfSecondOfLagButStopsAtNewPassage() {
+  @Test func recoveryAllowsRecognitionLagButStopsAtNewPassage() {
     let segments = [
       TruthSegment(kind: .speech, start: 0, end: 2, scriptFirst: 0, scriptLast: 1),
       TruthSegment(kind: .speech, start: 4, end: 6, scriptFirst: 6, scriptLast: 7),
@@ -121,7 +127,13 @@ import Testing
     let boundary = evaluate([(0, -1), (4, 1), (6.5, 7)], segments: segments)
     #expect(
       boundary.recoveries == [Recovery(at: 4, fromToken: 1, toToken: 6, seconds: 2.5, words: 2)])
-    let afterBoundary = evaluate([(0, -1), (4, 1), (6.75, 7)], segments: segments)
+    let finalResult = evaluate([(0, -1), (4, 1), (7, 7)], segments: segments)
+    #expect(finalResult.recoveries[0].seconds == 3)
+    #expect(finalResult.recoveries[0].words == 2)
+    let finalBoundary = evaluate([(0, -1), (4, 1), (7.1, 7)], segments: segments)
+    #expect(finalBoundary.recoveries[0].seconds.map { ($0 * 1_000).rounded() } == 3100)
+    #expect(finalBoundary.recoveries[0].words == 2)
+    let afterBoundary = evaluate([(0, -1), (4, 1), (7.100001, 7)], segments: segments)
     #expect(
       afterBoundary.recoveries == [
         Recovery(at: 4, fromToken: 1, toToken: 6, seconds: nil, words: nil)
@@ -140,6 +152,16 @@ import Testing
       ])
     #expect(beforeNewPassage.recoveries[0].seconds == 2.125)
     #expect(beforeNewPassage.recoveries[0].words == 2)
+  }
+
+  @Test func completionRequiresAnApproachObservedInsideSegment() {
+    let segments = [
+      TruthSegment(kind: .speech, start: 2, end: 4, scriptFirst: 0, scriptLast: 3)
+    ]
+    let straddling = evaluate([(1.75, 2), (2.25, 3)], segments: segments)
+    #expect(straddling.segmentEndLatencies == [nil])
+    let inside = evaluate([(2, 2), (2.25, 3)], segments: segments)
+    #expect(inside.segmentEndLatencies == [-1.75])
   }
 
   @Test func recoveryUsesCurrentTruthAcrossContiguousSegments() {
@@ -180,10 +202,43 @@ import Testing
     return indices.first!..<(indices.last! + 1)
   }
 
-  private func run(_ steps: [ReadingStep]) -> Evaluation {
-    let take = Synthesizer.take(script: script, steps: steps)
+  private func run(_ steps: [ReadingStep], options: SyntheticOptions = SyntheticOptions())
+    -> Evaluation
+  {
+    let take = Synthesizer.take(script: script, steps: steps, options: options)
     let replay = Replay.run(script: script, events: take.events, duration: take.duration)
     return Evaluator.evaluate(replay, truth: GroundTruth(script: script, segments: take.truth))
+  }
+
+  @Test func overlapRestartCompletesWithOrWithoutTruthSplit() {
+    let p0 = paragraph(0)
+    let p1 = paragraph(1)
+    let merged = run([.read(p0), .read((p0.upperBound - 2)..<p1.upperBound)])
+    let split = run([.read(p0), .read((p0.upperBound - 2)..<p0.upperBound), .read(p1)])
+    #expect(milliseconds(merged.segmentEndLatencies) == [395, 370])
+    #expect(milliseconds(split.segmentEndLatencies) == [395, nil, 370])
+    #expect(merged.backwardMotions == 0)
+    #expect(merged.jumps == 0)
+    let fiveWordOverlap = run([.read(p0), .read((p0.upperBound - 5)..<p1.upperBound)])
+    #expect(milliseconds(fiveWordOverlap.segmentEndLatencies) == [395, 390])
+    let s3 = script.sentences[3]
+    let s4 = script.sentences[4]
+    let sentenceOverlap = run([
+      .read(0..<s3.upperBound), .read((s3.upperBound - 3)..<s4.upperBound),
+    ])
+    #expect(milliseconds(sentenceOverlap.segmentEndLatencies) == [350, 370])
+  }
+
+  @Test func revisedFinalWordsKeepFinalResultLatency() {
+    var options = SyntheticOptions()
+    options.revisedTokens = Set(stride(from: 3, to: 60, by: 4))
+    let revised = run([.read(0..<60)], options: options)
+    #expect(milliseconds(revised.segmentEndLatencies) == [1060])
+    options.revisedTokens = [paragraph(0).upperBound - 1]
+    let contiguous = run([.read(paragraph(0)), .read(paragraph(1))], options: options)
+    #expect(milliseconds(contiguous.segmentEndLatencies) == [845, 360])
+    let paused = run([.read(paragraph(0)), .silence(3), .read(paragraph(1))], options: options)
+    #expect(milliseconds(paused.segmentEndLatencies) == [1095, 360])
   }
 
   // Milliseconds remove binary floating-point noise, without deriving expected values

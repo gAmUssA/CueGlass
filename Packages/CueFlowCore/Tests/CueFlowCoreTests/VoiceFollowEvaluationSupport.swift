@@ -114,9 +114,14 @@ public struct Evaluation: Sendable, Codable, Equatable {
 }
 
 public enum Evaluator {
-  /// Default replay completions lag audio by up to 0.395 s. Half a second includes that
-  /// measured lag plus two 0.05 s replay ticks, without an unbounded post-speech search.
-  public static let recognizerLagAllowance = 0.5
+  /// Admit either transcript delivery path and a final one-token glide. Replay delivers
+  /// events before advancing the display on the same tick: the delivery-rounding tick
+  /// also performs the first glide step. Defaults give max(0.3, 1.0) + 2 * 0.05 = 1.1 s.
+  private static func recognizerLagAllowance(step: Double) -> Double {
+    let model = SyntheticOptions()
+    let glideTicks = ceil(1 / (LogicalScroll().maxGlideWordsPerSecond * step))
+    return max(model.volatileLatency, model.finalLatency) + glideTicks * step
+  }
 
   /// Word-level edit distance divided by reference length, over normalized words.
   public static func wordErrorRate(reference: [String], hypothesis: [String]) -> Double {
@@ -191,6 +196,12 @@ public enum Evaluator {
       return sorted[min(sorted.count - 1, Int((p * Double(sorted.count - 1)).rounded()))]
     }
     let speech = truth.segments.filter { $0.kind == .speech }
+    let recognizerLagAllowance = recognizerLagAllowance(step: step)
+    func continuesReading(_ index: Int) -> Bool {
+      guard index > 0, let previousLast = speech[index - 1].scriptLast else { return false }
+      return speech[index].scriptFirst == previousLast + 1
+        && abs(speech[index].start - speech[index - 1].end) <= 1e-9
+    }
     var settled: [Double] = []
     for segment in speech {
       guard
@@ -205,20 +216,26 @@ public enum Evaluator {
       settled.append(sample.display - Double(last))
     }
     let segmentEndLatencies: [Double?] = speech.enumerated().map { index, segment in
-      guard let first = segment.scriptFirst, let last = segment.scriptLast else { return nil }
+      guard let last = segment.scriptLast else { return nil }
       let deadline = segment.end + recognizerLagAllowance
       let target = Double(last) - 1e-9
-      let isReread = index > 0 && first <= (speech[index - 1].scriptLast ?? -1)
-      var enteredReading = !isReread
+      // Retain the preceding reading's identity across annotation-only splits.
+      var runStart = index
+      while continuesReading(runStart) { runStart -= 1 }
+      let previousLast = runStart > 0 ? speech[runStart - 1].scriptLast ?? -1 : -1
+      let previousDeadline =
+        runStart > 0
+        ? speech[runStart - 1].end + recognizerLagAllowance : -Double.infinity
+      var returnedToPassage = false
       for (before, sample) in zip(result.samples, result.samples.dropFirst()) {
-        guard sample.time >= segment.start, sample.time <= deadline else { continue }
-        // A delayed final advance from the previous reading is not a reread. Require
-        // an observed backward return below the final token before crediting a reread.
-        // Reacquisition can land several words past the first token (the real replay does).
+        guard sample.time >= speech[runStart].start, sample.time <= deadline else { continue }
         if sample.display < before.display && sample.display < target {
-          enteredReading = true
+          returnedToPassage = true
         }
-        guard enteredReading, before.time >= segment.start,
+        // A crossing into new text cannot belong to the previous reading. Repeated text
+        // needs either a return or expiry of that reading's bounded delivery window.
+        let fresh = last > previousLast || returnedToPassage || sample.time > previousDeadline
+        guard fresh, before.time >= segment.start,
           before.display < target, sample.display >= target,
           sample.display < Double(last + 1)
         else { continue }
@@ -236,11 +253,7 @@ public enum Evaluator {
       // A truth annotation boundary is not a new recovery opportunity. Follow the entire
       // uninterrupted, token-contiguous reading and compare against its current position.
       var runEnd = index
-      while runEnd + 1 < speech.count,
-        let last = speech[runEnd].scriptLast,
-        speech[runEnd + 1].scriptFirst == last + 1,
-        abs(speech[runEnd + 1].start - speech[runEnd].end) <= 1e-9
-      {
+      while runEnd + 1 < speech.count, continuesReading(runEnd + 1) {
         runEnd += 1
       }
       let deadline = speech[runEnd].end + recognizerLagAllowance
