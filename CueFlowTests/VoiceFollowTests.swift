@@ -1537,10 +1537,7 @@ private struct FakeSpeechAssetError: LocalizedError {
       transcript("wrote the weather in her zzrevised", startingAt: 0, isFinal: false))
     source.send(transcript("the lamp", startingAt: 1.5, isFinal: false))
     source.send(transcript("wrote the weather in her notebook", startingAt: 0))
-    for _ in 0..<400 where session.timeline.voiceCeiling != 5840 {
-      await Task.yield()
-      await mainTurn()
-    }
+    await waitUntil { session.timeline.voiceCeiling == 5840 }
     // The final corrects token 73 even with two newer volatile words present.
     #expect(session.timeline.voiceCeiling == 5840)
     #expect(session.timeline.anchorPosition == 0)
@@ -1553,10 +1550,7 @@ private struct FakeSpeechAssetError: LocalizedError {
     // The app, unlike the logical replay, waits for stable speech before seeking backward.
     #expect(session.timeline.anchorPosition == 0)
     source.send(transcript("the lamp needed care before it", startingAt: 1.5))
-    for _ in 0..<400 where session.timeline.anchorPosition != 3520 {
-      await Task.yield()
-      await mainTurn()
-    }
+    await waitUntil { session.timeline.anchorPosition == 3520 }
     #expect(session.timeline.anchorPosition == 3520)
   }
 
@@ -1667,6 +1661,16 @@ private struct FakeSpeechAssetError: LocalizedError {
   private func mainTurn() async {
     await withCheckedContinuation { continuation in
       DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+
+  /// Waits for work done off the main actor. A fixed number of scheduler turns can run out on a
+  /// busy machine before that work runs, so only the deadline gives up.
+  private func waitUntil(_ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() && ContinuousClock.now < deadline {
+      await Task.yield()
+      await mainTurn()
     }
   }
 
