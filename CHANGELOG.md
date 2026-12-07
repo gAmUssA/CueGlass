@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Raise the build number from 5 to 6 (version stays 0.3.0) to ship the Dark appearance and Follow Voice fixes to TestFlight.
 - Compile the developer window-capture diagnostic only in Debug builds.
 - Keep inspector text and tabs readable when launching in Dark appearance, including the narrow-screen popover, and follow appearance changes directly from their native host.
 - Fix Follow Voice holding one word short when a late corrected result is followed by a coincidental word from a reread; keep the recovered endpoint on the preferred script/query alignment and at or before its endpoint, and preserve the existing match and jump safeguards (bean cueglass-ebst).
