@@ -77,7 +77,8 @@ public struct Recovery: Sendable, Codable, Equatable {
   public var at: Double
   public var fromToken: Int
   public var toToken: Int
-  /// Seconds until the display is within the recovery tolerance; nil if never.
+  /// Seconds until the display is within the recovery tolerance during this speech segment,
+  /// including its exact end; nil if it does not recover by then.
   public var seconds: Double?
   /// Script words spoken in the new place before recovery.
   public var words: Int?
@@ -100,8 +101,9 @@ public struct Evaluation: Sendable, Codable, Equatable {
   public var quietFalseMotion: Double
   /// Error just before the next segment for speech segments followed by at least 1 s of quiet.
   public var settledErrors: [Double]
-  /// Seconds from each speech segment's exact end until the display first reaches its last
-  /// token; nil entries never got there (skipped, repeated over, or lost).
+  /// Seconds from each speech segment's exact end until fresh forward motion reaches its last
+  /// token. Negative values are genuine early arrivals; nil means no observed completion
+  /// before the next skip/reread (a held position or a jump past the token does not count).
   public var segmentEndLatencies: [Double?]
   public var recoveries: [Recovery]
   public var backwardMotions: Int
@@ -198,10 +200,26 @@ public enum Evaluator {
       else { continue }
       settled.append(sample.display - Double(last))
     }
-    let segmentEndLatencies: [Double?] = speech.map { segment in
+    let segmentEndLatencies: [Double?] = speech.enumerated().map { index, segment in
       guard let last = segment.scriptLast else { return nil }
-      return result.samples.first { $0.time >= segment.start && $0.display >= Double(last) - 1e-9 }
-        .map { $0.time - segment.end }
+      // Allow ordinary recognition/display lag across contiguous speech, but do not credit
+      // a later reading after the speaker has skipped or repeated a passage.
+      let nextDiscontinuity = speech.indices.dropFirst(index + 1).first {
+        guard let previousLast = speech[$0 - 1].scriptLast else { return true }
+        return speech[$0].scriptFirst != previousLast + 1
+      }
+      let deadline = nextDiscontinuity.map { speech[$0].start } ?? .infinity
+      let target = Double(last) - 1e-9
+      for (before, sample) in zip(result.samples, result.samples.dropFirst()) {
+        guard before.time >= segment.start, sample.time < deadline,
+          before.display < target, sample.display >= target,
+          sample.display < Double(last + 1)
+        else { continue }
+        // The display must enter the final token from below during this reading. A sample
+        // already beyond that token is overshoot, not evidence that the passage completed.
+        return sample.time - segment.end
+      }
+      return nil
     }
     var recoveries: [Recovery] = []
     for (index, segment) in speech.enumerated() where index > 0 {
@@ -209,7 +227,8 @@ public enum Evaluator {
         first != previousLast + 1
       else { continue }
       let hit = result.samples.lazy.compactMap { sample -> (Double, Int)? in
-        guard let spoken = truth.position(in: segment, at: sample.time),
+        guard sample.time <= segment.end,
+          let spoken = truth.position(in: segment, at: sample.time),
           abs(sample.display - Double(spoken)) <= recoveryTolerance
         else { return nil }
         return (sample.time, spoken)
