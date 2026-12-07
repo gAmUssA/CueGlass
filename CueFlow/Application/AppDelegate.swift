@@ -6,13 +6,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 {
   var documents: CueFlowDocumentController?
   func applicationWillFinishLaunching(_ notification: Notification) {
+    #if DEBUG
+      // Set diagnostic appearance before AppKit can create an untitled document.
+      if ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_CHECK"] == "1" {
+        let dark = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_APPEARANCE"] == "dark"
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      }
+    #endif
     documents = CueFlowDocumentController()
     buildMenu()
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    #if DEBUG
+      let visualCheck = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_CHECK"] == "1"
+    #else
+      let visualCheck = false
+    #endif
     if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
       || (ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] == "1"
-        && ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_CHECK"] != "1")
+        && !visualCheck)
     {
       return
     }
@@ -26,11 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         as? OperatorWindowController
       controller?.startTourIfFirstRun()
     }
-    if ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_CHECK"] == "1" {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-        Task { await self.captureVisualEvidence() }
+    #if DEBUG
+      if visualCheck {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+          Task { await self.captureVisualEvidence() }
+        }
       }
-    }
+    #endif
   }
   func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { true }
   func buildMenu() {
@@ -204,110 +218,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   @objc func welcomeTourAction() { current?.welcomeTourAction() }
 }
 
-extension AppDelegate {
-  /// Explicit developer diagnostic: cached AppKit rendering, never screen-capture proof.
-  func captureVisualEvidence() async {
-    guard let directory = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_ARTIFACTS"],
-      let controller = NSDocumentController.shared.documents.first?.windowControllers.first
-        as? OperatorWindowController, let window = controller.window
-    else {
-      print("VISUAL no document window")
-      NSApp.terminate(nil)
-      return
-    }
-    do {
-      controller.script.replaceSource(
-        NSAttributedString(
-          string:
-            "Good morning, and thank you all for being here. Today is about one simple idea: tools should get out of the way.\n\nWhen you record at your desk, the words should sit right under the camera — calm, legible, and at your pace.\n\nSo we built three things. First, a prompter that reads like a page. Second, controls you can reach without looking.\n\nThird, timing you can trust, so you always know how much is left.\n\nLet’s begin with the page itself.",
-          attributes: [
-            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor,
-            .paragraphStyle: ScriptDocument.newParagraphStyle(),
-          ]))
-      for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        window.appearance = NSAppearance(named: appearance)
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(nil)
-        for take in ["ready", "paused"] {
-          controller.stop()
-          if take == "paused" {
-            try controller.session.prepare(controller.script)
-            controller.render()
-            try await Task.sleep(for: .milliseconds(300))
-            if controller.session.paragraphPositions.count > 1 {
-              try controller.session.seek(controller.session.paragraphPositions[1])
-              controller.applyCurrentPosition()
+#if DEBUG
+  extension AppDelegate {
+    /// Developer diagnostic: one launch appearance, cached renders and optional window screenshots.
+    func captureVisualEvidence() async {
+      guard let directory = ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_ARTIFACTS"],
+        let controller = NSDocumentController.shared.documents.first?.windowControllers.first
+          as? OperatorWindowController, let window = controller.window
+      else {
+        print("VISUAL no document window")
+        NSApp.terminate(nil)
+        return
+      }
+      do {
+        controller.script.replaceSource(
+          NSAttributedString(
+            string:
+              "Good morning, and thank you all for being here. Today is about one simple idea: tools should get out of the way.\n\nWhen you record at your desk, the words should sit right under the camera — calm, legible, and at your pace.\n\nSo we built three things. First, a prompter that reads like a page. Second, controls you can reach without looking.\n\nThird, timing you can trust, so you always know how much is left.\n\nLet’s begin with the page itself.",
+            attributes: [
+              .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor,
+              .paragraphStyle: ScriptDocument.newParagraphStyle(),
+            ]))
+        // One appearance per launch: toggling this window here masked cold-launch bugs.
+        let name =
+          window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+          ? "dark" : "light"
+        do {
+          NSApp.activate(ignoringOtherApps: true)
+          window.makeKeyAndOrderFront(nil)
+          window.makeFirstResponder(nil)
+          for take in ["ready", "paused"] {
+            controller.stop()
+            if take == "paused" {
+              try controller.session.prepare(controller.script)
+              controller.render()
+              try await Task.sleep(for: .milliseconds(300))
+              if controller.session.paragraphPositions.count > 1 {
+                try controller.session.seek(controller.session.paragraphPositions[1])
+                controller.applyCurrentPosition()
+              }
+              controller.refresh()
             }
-            controller.refresh()
-          }
-          for (width, height) in [(1280.0, 800.0), (1002, 800), (980, 640)] {
-            controller.inspectorItem?.isCollapsed = width < 1002
-            try await Task.sleep(for: .milliseconds(100))
-            var frame = window.frame
-            frame.size = CGSize(width: width, height: height)
-            window.setFrame(frame, display: true)
-            controller.windowDidResize(
-              Notification(name: NSWindow.didResizeNotification, object: window))
-            if width >= 1002 { controller.inspectorItem?.isCollapsed = false }
-            controller.balancePanes()
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-            window.makeKey()
-            try await Task.sleep(for: .milliseconds(300))
-            // Collapse/activation can finish a queued native window resize. Capture only
-            // after that turn, then apply the requested native dimensions again.
-            // This is a native view cache; WindowServer may later adjust the window.
-            window.setFrame(frame, display: true)
-            controller.balancePanes()
-            window.contentView?.layoutSubtreeIfNeeded()
-            controller.editor.needsDisplay = true
-            window.displayIfNeeded()
-            guard let view = window.contentView?.superview,
-              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-            else { throw CocoaError(.fileWriteUnknown) }
-            window.effectiveAppearance.performAsCurrentDrawingAppearance {
-              view.cacheDisplay(in: view.bounds, to: bitmap)
-            }
-            guard let png = bitmap.representation(using: .png, properties: [:]) else {
-              throw CocoaError(.fileWriteUnknown)
-            }
-            try png.write(
-              to: URL(fileURLWithPath: directory).appendingPathComponent(
-                "actual-launched-cache-\(Int(width))-\(name)-\(take).png"))
-            for (label, direct) in [
-              ("editor", controller.editor as NSView),
-              ("takebar", controller.takeBar ?? controller.stageView),
-            ] {
-              let rect = label == "takebar" ? direct.bounds : direct.visibleRect
-              if let rep = direct.bitmapImageRepForCachingDisplay(in: rect) {
-                direct.cacheDisplay(in: rect, to: rep)
-                if let data = rep.representation(using: .png, properties: [:]) {
-                  try data.write(
-                    to: URL(fileURLWithPath: directory).appendingPathComponent(
-                      "direct-\(label)-\(Int(width))-\(name)-\(take).png"))
+            for (width, height) in [(1280.0, 800.0), (1002, 800), (980, 640)] {
+              controller.inspectorItem?.isCollapsed = width < 1002
+              try await Task.sleep(for: .milliseconds(100))
+              var frame = window.frame
+              frame.size = CGSize(width: width, height: height)
+              window.setFrame(frame, display: true)
+              controller.windowDidResize(
+                Notification(name: NSWindow.didResizeNotification, object: window))
+              if width >= 1002 { controller.inspectorItem?.isCollapsed = false }
+              controller.balancePanes()
+              NSApp.activate(ignoringOtherApps: true)
+              window.makeKeyAndOrderFront(nil)
+              window.makeKey()
+              try await Task.sleep(for: .milliseconds(300))
+              // Collapse/activation can finish a queued native window resize. Capture only
+              // after that turn, then apply the requested native dimensions again.
+              // This is a native view cache; WindowServer may later adjust the window.
+              window.setFrame(frame, display: true)
+              controller.balancePanes()
+              window.contentView?.layoutSubtreeIfNeeded()
+              controller.editor.needsDisplay = true
+              window.displayIfNeeded()
+              guard let view = window.contentView?.superview,
+                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+              else { throw CocoaError(.fileWriteUnknown) }
+              window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+              }
+              guard let png = bitmap.representation(using: .png, properties: [:]) else {
+                throw CocoaError(.fileWriteUnknown)
+              }
+              try png.write(
+                to: URL(fileURLWithPath: directory).appendingPathComponent(
+                  "actual-launched-cache-\(Int(width))-\(name)-\(take).png"))
+              if ProcessInfo.processInfo.environment["CUEGLASS_VISUAL_SCREENSHOTS"] == "1" {
+                let capture = Process()
+                capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = [
+                  "-x", "-o", "-l", String(window.windowNumber),
+                  URL(fileURLWithPath: directory).appendingPathComponent(
+                    "launched-screen-\(Int(width))-\(name)-\(take).png"
+                  ).path,
+                ]
+                try capture.run()
+                capture.waitUntilExit()
+                print(
+                  "VISUAL screen capture exit=\(capture.terminationStatus) window=\(window.windowNumber)"
+                )
+              }
+              for (label, direct) in [
+                ("editor", controller.editor as NSView),
+                ("takebar", controller.takeBar ?? controller.stageView),
+              ] {
+                let rect = label == "takebar" ? direct.bounds : direct.visibleRect
+                if let rep = direct.bitmapImageRepForCachingDisplay(in: rect) {
+                  direct.cacheDisplay(in: rect, to: rep)
+                  if let data = rep.representation(using: .png, properties: [:]) {
+                    try data.write(
+                      to: URL(fileURLWithPath: directory).appendingPathComponent(
+                        "direct-\(label)-\(Int(width))-\(name)-\(take).png"))
+                  }
                 }
               }
-            }
-            print(
-              "EDITOR frame=\(controller.editor.frame) textLength=\(controller.editor.string.utf16.count) textColor=\(String(describing: controller.editor.textColor))"
-            )
-            print(
-              "VISUAL cached-only state=\(take) appearance=\(name) visible=\(window.isVisible) key=\(window.isKeyWindow) frame=\(window.frame) content=\(window.contentLayoutRect) editor=\(controller.editor.enclosingScrollView?.frame ?? .zero) stage=\(controller.stageView.frame) preview=\(controller.preview.frame) inspectorCollapsed=\(controller.inspectorItem?.isCollapsed == true) title=\(window.title)"
-            )
-            for item in window.toolbar?.items ?? [] {
               print(
-                "TOOLBAR \(item.itemIdentifier.rawValue) frame=\(item.view.map { $0.convert($0.bounds, to: nil) } ?? .zero)"
+                "EDITOR frame=\(controller.editor.frame) textLength=\(controller.editor.string.utf16.count) textColor=\(String(describing: controller.editor.textColor))"
               )
+              print(
+                "VISUAL cached-only state=\(take) appearance=\(name) visible=\(window.isVisible) key=\(window.isKeyWindow) frame=\(window.frame) content=\(window.contentLayoutRect) editor=\(controller.editor.enclosingScrollView?.frame ?? .zero) stage=\(controller.stageView.frame) preview=\(controller.preview.frame) inspectorCollapsed=\(controller.inspectorItem?.isCollapsed == true) title=\(window.title)"
+              )
+              for item in window.toolbar?.items ?? [] {
+                print(
+                  "TOOLBAR \(item.itemIdentifier.rawValue) frame=\(item.view.map { $0.convert($0.bounds, to: nil) } ?? .zero)"
+                )
+              }
             }
           }
         }
+        controller.close()
+        NSApp.terminate(nil)
+      } catch let error as NSError {
+        print("VISUAL capture error code \(error.code)")
+        NSApp.terminate(nil)
       }
-      controller.close()
-      NSApp.terminate(nil)
-    } catch let error as NSError {
-      print("VISUAL capture error code \(error.code)")
-      NSApp.terminate(nil)
     }
   }
-}
+#endif
