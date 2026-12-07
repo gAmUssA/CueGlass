@@ -51,9 +51,12 @@ public enum Aligner {
   static let mismatch = -1
   static let gap = -1
 
+  /// Restrict eligible endpoints to adjacent matches without excluding competing scores.
   public static func align(
-    query: [String?], script: ScriptIndex, window: Range<Int>, preferEnd: Int
+    query: [String?], script: ScriptIndex, window: Range<Int>, preferEnd: Int,
+    minimumEndRun: Int = 1
   ) -> AlignmentCandidate? {
+    let minimumEndRun = max(1, minimumEndRun)
     let lo = max(0, window.lowerBound)
     let hi = min(script.count, window.upperBound)
     let m = query.count
@@ -91,8 +94,16 @@ public enum Aligner {
       if i != other.i { return i > other.i }
       return abs(lo + j - 1 - preferEnd) < abs(lo + other.j - 1 - preferEnd)
     }
+    // An isolated higher-scoring endpoint must not hide a supported phrase ending earlier.
+    // Keep all competing scores below: this eligibility filter must not weaken uniqueness.
+    func hasRequiredEndRun(_ i: Int, _ j: Int) -> Bool {
+      guard min(i, j) >= minimumEndRun else { return false }
+      return (0..<minimumEndRun).allSatisfy { offset in
+        matchedCell[(i - offset) * width + j - offset]
+      }
+    }
     for i in 1...m {
-      for j in 1...n where matchedCell[i * width + j] && h[i * width + j] > 0 {
+      for j in 1...n where matchedCell[i * width + j] && hasRequiredEndRun(i, j) {
         if bestCell == nil || better(i, j, than: bestCell!) { bestCell = (i, j) }
       }
     }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix Follow Voice holding one word short when a late corrected result is followed by a coincidental word from a reread; keep the recovered endpoint on the preferred script/query alignment and at or before its endpoint, and preserve the existing match and jump safeguards (bean cueglass-ebst).
 - Mark the `Experiments/VoiceFollow` prototype as frozen historical evidence and list its unfixed findings (issue #10).
 - Update fastlane to 2.242.0 and keep the lockfile installable on Ruby 3.2.2; `mac beta` and `mac release` are NOT RUN on this version.
 - Document external speech-model options for Follow Voice, including streaming, sandbox and privacy constraints, and a proposed WhisperKit base.en spike; no recognizer or dependency is added (bean cueglass-srpv).

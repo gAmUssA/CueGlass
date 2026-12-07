@@ -103,7 +103,7 @@ import Testing
         #expect(original.recoveries.map(\.seconds) == [nil])
       }
       if name == "revised reread finals" {
-        #expect(originalTimes == [395, nil, 1075])
+        #expect(originalTimes == [395, 1060, 1075])
       }
       if name == "skip then adlib tail" {
         #expect(originalTimes == [395, 505])
