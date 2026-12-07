@@ -1,5 +1,16 @@
 # VoiceFollow experiment
 
+**Frozen (2026-12-07): historical evidence, not maintained.** The shipped Follow Voice code lives in [`Packages/CueFlowCore`](../../Packages/CueFlowCore). The sections below, including "Before a live microphone spike", describe the prototype as it was.
+
+The five findings in [issue #10](https://github.com/gAmUssA/CueGlass/issues/10) remain unfixed here:
+- The aligner can reacquire the first of two adjacent repeats.
+- Sentence completion accepts a position left over from an earlier reading.
+- Recovery can count long after the passage ended.
+- `transcribe` does not create `.runs/`, so on a fresh checkout create it first.
+- `evaluate` fails to encode its report when a latency population is empty.
+
+Read the "Follow at sentence end" and recovery figures below with the second and third findings in mind. The figures have not been re-measured.
+
 This is a standalone prototype for following a presenter's voice through a known script. It is not part of the CueGlass app. Nothing in `CueFlow/`, `Packages/` or the Xcode project depends on it. Its macOS 26 minimum applies only to this package. Background is in [`docs/design/speech-following.md`](../../docs/design/speech-following.md).
 
 **Scope:**
