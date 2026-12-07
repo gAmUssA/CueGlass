@@ -97,7 +97,8 @@ public struct FollowPolicy: Sendable {
           // ad-lib cannot move the display.
           // A higher-scoring isolated word can extend an otherwise supported phrase.
           // Keep the original confidence decision, but seek an eligible endpoint before
-          // discarding the whole advance. Apply the same match and trailing-word limits.
+          // discarding the whole advance. Keep the retry at or behind the preferred endpoint
+          // and apply the same match and trailing-word limits.
           let supported =
             local.endRun >= 2
             ? local
@@ -105,7 +106,8 @@ public struct FollowPolicy: Sendable {
               query: query, script: script, window: window, preferEnd: position + 1,
               minimumEndRun: 2)
           if let supported, supported.matches >= needed, supported.trailingUnmatched <= trailing,
-            supported.scriptEnd > position, supported.endRun >= 2
+            supported.scriptEnd > position, supported.scriptEnd <= local.scriptEnd,
+            supported.endRun >= 2
           {
             position = supported.scriptEnd
             return .advance(to: position)

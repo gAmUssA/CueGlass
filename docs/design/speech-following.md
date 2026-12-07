@@ -71,7 +71,10 @@ one adjacent ending match). Rejecting that endpoint is correct, but previously i
 also hid the supported phrase ending at token 73 (score 10, five adjacent ending
 matches, two trailing unmatched words). The policy now considers an endpoint with
 the required adjacent matches when the preferred local endpoint lacks them. The
-same match-count and trailing-word limits still apply; local motion remains forward
+retry endpoint must never be ahead of the preferred endpoint
+(`supported.scriptEnd <= local.scriptEnd`); it recovers earlier supported progress
+instead of choosing a later reading elsewhere in the local window. The same
+match-count and trailing-word limits still apply; local motion remains forward
 only, and whole-script reacquisition and uniqueness thresholds are unchanged.
 
 The deterministic replay now advances at 22.25 s, reaches 73 at 22.30 s, and jumps
@@ -79,7 +82,15 @@ from 73 to 44 at 23.25 s. Completion latencies change from `[395, nil, 1075]` to
 `[395, 1060, 1075]` ms. No other display sample or decision changes across the 41-take
 regression matrix (verbatim, skip, reread, short repeat, ad-lib, silence, and revised
 partials including every sentence-final token). This restores supported local
-progress under ADR 0007; it does not change a documented contract.
+progress under ADR 0007; it does not change a documented contract. This comparison
+is evidence for those 41 takes, not a general claim of no new forward ad-lib motion.
+A supported pair on the same alignment that an isolated endpoint previously
+shadowed can now advance. For example, after token 74, “down the right” can advance
+to 79: “down the” is an adjacent script pair, and the isolated near-match “right”
+to “light” no longer hides it. This is the existing two-adjacent-word rule's accepted
+risk, exposed by recovering supported endpoints. The bound rejects the unrelated
+later endpoints in the review's `106 / folks near you right the`, `13 / the a and a`,
+and `25 / see the right could really` cases; all three now hold.
 
 The real source requests volatile/fast results and forwards the transcriber's async
 sequence in arrival order, retaining ranges, finality, and the finalization watermark.

@@ -2,6 +2,31 @@ import CueFlowCore
 import Testing
 
 @Suite struct VoiceFollowRevisedFinalTests {
+  @Test(arguments: [
+    (106, "folks near you right the"),
+    (13, "the a and a"),
+    (25, "see the right could really"),
+  ])
+  func fallbackDoesNotAdvanceBeyondPreferredEndpoint(position: Int, adlib: String) throws {
+    let script = ScriptIndex(text: DemoScript.text)
+    var policy = FollowPolicy(script: script)
+    policy.resume(at: position - 7, now: 0)
+    var words = ((position - 6)...position).enumerated().map { offset, index in
+      RecognizedWord(
+        text: script.tokens[index].text, start: Double(offset), end: Double(offset) + 0.2)
+    }
+    #expect(policy.update(hypothesis: words) == .advance(to: position))
+    try #require(policy.position == position)
+    try #require(policy.confidence == .locked)
+
+    for text in adlib.split(separator: " ") {
+      let start = Double(words.count)
+      words.append(RecognizedWord(text: String(text), start: start, end: start + 0.2))
+      _ = policy.update(hypothesis: words)
+      #expect(policy.position == position)
+    }
+  }
+
   @Test func alignerCanSelectSupportedEndpointWithoutChangingDefaultScoring() throws {
     let script = ScriptIndex(text: DemoScript.text)
     let query = ["wrote", "the", "weather", "in", "her", "notebook", "the", "lamp"].map {
