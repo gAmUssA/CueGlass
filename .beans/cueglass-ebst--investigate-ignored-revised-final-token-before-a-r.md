@@ -1,7 +1,7 @@
 ---
 # cueglass-ebst
 title: Investigate ignored revised final token before a reread
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-07T19:50:29Z
@@ -25,7 +25,7 @@ Added literal replay and narrow policy/aligner regressions, plus a 41-take safet
 
 Initial candidate verification: 137 Core tests and 190 native tests passed; strict Swift formatting, beans check and diff whitespace checks passed. A native injected-source regression confirms local advancement with a newer volatile suffix, waits for finality before a backward seek, then reacquires. No microphone capture or actual Apple event-order observation was performed. Updated speech-following design notes and CHANGELOG; no documented contract changed, so no ADR was added.
 
-- [ ] Lead acceptance (intentionally left in-progress).
+- [x] Lead acceptance (intentionally left in-progress).
 
 ## Review correction 1
 
