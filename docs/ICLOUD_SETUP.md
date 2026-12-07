@@ -1,6 +1,23 @@
 # iCloud owner setup
 
-DebugLocal/ReleaseLocal use ad hoc signing with app sandbox and user-selected read/write access only. Their container identifier is empty; integrated iCloud is not configured. Saving to a user-selected Finder iCloud location in local mode does not enable or prove integrated container behavior.
+DebugLocal/ReleaseLocal use ad hoc signing with app sandbox, user-selected read/write access and audio input. Their container identifier is empty; integrated iCloud is not configured. Saving to a user-selected Finder iCloud location in local mode does not enable or prove integrated container behavior.
+
+## App Store / TestFlight configuration (proposed ADR 0018)
+
+`ReleaseAppStore` now requests iCloud Documents with **proposed** container `iCloud.io.gamov.cueglass`. Registration is not confirmed. `Configuration/AppStore.xcconfig` sets the identifier; `CueFlow-AppStore.entitlements` carries literal iCloud/ubiquity container arrays and `CloudDocuments`. Its dedicated `Configuration/Info-AppStore.plist` keeps `CueFlowICloudContainerIdentifier` as an expanded string value and uses the literal container identifier as the `NSUbiquitousContainers` dictionary key. Local configurations remain unconfigured. Do not change a dictionary key to `$(CUEFLOW_ICLOUD_CONTAINER)`.
+
+Owner steps, tracked by `cueglass-ykl0` (not performed by this change):
+
+1. Register `iCloud.io.gamov.cueglass` in the Apple Developer portal, enable iCloud Documents for app ID `io.gamov.cueglass`, and associate that container with the app ID. The identifier committed here is a proposal, not a claim that registration exists.
+2. Regenerate and install the Mac App Store provisioning profile so it includes iCloud Documents and that container. Keep the name `CueGlass Mac App Store`, or use `APP_STORE_PROVISIONING_PROFILE` for a different name. Refresh development provisioning used to sign the archive as needed. The Fastfile's existing manual-signing export mapping and certificate names need no code change. Until the profile is updated, `mac beta` will fail at export with the old profile; archive signing can fail earlier. Do not commit profiles or credentials.
+3. After portal/profile setup, produce a signed `ReleaseAppStore` build and inspect its processed Info.plist and signed entitlements. Confirm both identifier arrays, `CloudDocuments`, the plist string and literal container key agree with the registered container and provisioning profile. Also verify that the signed app carries `com.apple.application-identifier` and `com.apple.developer.team-identifier` matching the provisioning profile. These identifiers are expected from the profile at signing time, including with `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO`; do not add them to the source entitlements file. Their presence in a signed iCloud build is not verified. The unsigned check below reads signing inputs, not embedded signature entitlements.
+4. On two Macs signed into the same iCloud Drive account, run the signed sandbox/iCloud rows in `MANUAL_TEST_PLAN.md`: actual delivery, offline editing, conflicts, cloud-only download, account changes and immutable running takes. Record observations in `cueglass-ykl0`; no sync claim is justified before those checks.
+
+Credential-free configuration check: `PATH="$(rbenv prefix)/bin:$PATH" bash scripts/test-app-store-config.sh`. It builds ReleaseAppStore and both Local configurations unsigned, checks processed plists and selected entitlement files, and runs mutation/historical/query-failure cases. It does not run a fastlane lane, access credentials, verify signing, or establish sync.
+
+## Separate owner development configurations
+
+`DebugICloud` / `ReleaseICloud` still use gitignored owner files and can target an owner-registered development container. Their setup is independent of the committed App Store plist.
 
 Owner steps (not performed by this assignment):
 
@@ -17,4 +34,4 @@ Account-change notifications preserve edits and advise Save a Copy. There is no 
 
 A future-version file read during revert preserves the old model and blocks autosave/overwrite. Save a Copy uses `.saveToOperation` and can export the older in-memory model to a different path. Do not replace the future-version original.
 
-Actual validation status: entitlement/plist source and API availability compiled; local mode/container-unconfigured test passed. No owner team/profile/container was supplied, no signed iCloud configuration built, and no two-Mac or real conflict results exist. Follow the exact cloud cases in MANUAL_TEST_PLAN.md before claiming R04 end-to-end validation.
+Actual validation status: source/configuration checks do not establish signed iCloud behavior. The App Store team and bundle ID are configured, but the proposed container registration and regenerated profile are not verified. No signed iCloud configuration has been built for this change, and no two-Mac or real conflict results exist. Follow the exact cloud cases in MANUAL_TEST_PLAN.md before claiming R04 end-to-end validation.

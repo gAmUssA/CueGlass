@@ -47,6 +47,8 @@ targets:
           INFOPLIST_FILE: CueFlow/Resources/Info.plist
         ReleaseLocal:
           INFOPLIST_FILE: CueFlow/Resources/Info.plist
+        ReleaseAppStore:
+          INFOPLIST_FILE: Configuration/Info-AppStore.plist
         DebugICloud:
           INFOPLIST_FILE: Configuration/Info-iCloud.plist
         ReleaseICloud:

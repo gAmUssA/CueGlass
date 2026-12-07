@@ -444,7 +444,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = CueGlass;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = CueFlow/Resources/Info.plist;
+				INFOPLIST_FILE = "Configuration/Info-AppStore.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				PRODUCT_MODULE_NAME = CueFlow;
 				PRODUCT_NAME = CueGlass;

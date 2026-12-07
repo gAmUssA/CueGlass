@@ -9,7 +9,7 @@ Builds from this change produce `CueGlass.app`. Dated rows below that still name
 | R01 native Mac | NSDocument, native menus/windows/editor, unified toolbar, responsive split view and grouped inspector | Native launch/cached renders and geometry checks; actual key-window/menu, accessibility and macOS 14 runtime manual |
 | R02 TXT | Shared Open/drop, strict Unicode/BOM/explicit encoding choice and size validation | Core/native/probe outcomes; full panel/drop UI walkthrough manual |
 | R03 RTF | Explicit native parser, preserved authored emphasis/colors, diagnostics and derived copy | Real RTF/HTML/size/source-preservation tests; complex document fidelity manual |
-| R04 iCloud | Integration scaffold exists in source | Deferred from the local-first MVP to the signed distribution and iCloud milestone; no owner-signed or two-Mac acceptance is claimed |
+| R04 iCloud | Storage integration exists; `ReleaseAppStore` requests proposed container `iCloud.io.gamov.cueglass` (ADR 0018) | Deferred from the local-first MVP to the signed distribution and iCloud milestone; no owner-signed or two-Mac acceptance is claimed |
 | R05 typography | Curated/other fonts, Medium/Serif API defaults, size/spacing and source-safe modes | Real TextKit line pitch and anchor tests; initial missing-font notice fixed |
 | R06 transport | Pure positive-speed timeline, live LPM controls/steps and play/pause | Core/session tests; no frame-count motion |
 | R07 smooth motion | View-associated links, host target timestamps, fractional scrolling, bounded lookahead/measurement | Timing/long text/lifecycle tests; actual physical smoothness and sustained profiling pending |
