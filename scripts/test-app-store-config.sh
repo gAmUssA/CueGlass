@@ -9,12 +9,18 @@ set -euo pipefail
 # Also checks that no document type identifier starts with com.example. (App Store Connect error 90847, ADR 0017)
 # in the INFOPLIST_FILE the configuration reads, the committed Configuration plists and the built Info.plist,
 # and that the built app declares io.gamov.cueglass.script for the .cueflow extension.
+# Also checks that every document type in the built Info.plist, the INFOPLIST_FILE and the committed
+# Configuration plists carries LSHandlerRank (App Store Connect warning ITMS-90788), and that the built
+# app ranks CueGlass Script as Owner and Text Import as Alternate.
 # Signing and App Store validation are NOT checked here (owner-only). A separate notarization is not a step of this check.
 EXPECTED_BUNDLE_ID="io.gamov.cueglass"
 EXPECTED_DOCUMENT_TYPE="io.gamov.cueglass.script"
 DOCUMENT_TYPE_CHECK="scripts/check-document-type-identifiers.sh"
+DOCUMENT_RANK_CHECK="scripts/check-document-type-ranks.sh"
 # The last commit whose Info.plist used the placeholder com.example.cueflow.script (both key paths).
 HISTORICAL_INFO_PLIST_COMMIT="87186a7e3d0b036053d94c7832a480fb7d430ea9"
+# The last commit whose Info.plist had no LSHandlerRank on either document type (ITMS-90788).
+HISTORICAL_RANKLESS_INFO_PLIST_COMMIT="d8bc97bb7c8beccf51ea8ad6d74a195ac08f6422"
 EXPECTED_KEYS=$'com.apple.security.app-sandbox\ncom.apple.security.device.audio-input\ncom.apple.security.files.user-selected.read-write'
 
 fail() {
@@ -419,6 +425,199 @@ check_built_document_type() {
   echo "ok: built app exports ${EXPECTED_DOCUMENT_TYPE} for .cueflow"
 }
 
+# Exit 1 counts only when stderr names every expected key path.
+# A missing or malformed plist exits 2 and must not satisfy a rejecting case.
+reject_document_rank_plist() {
+  local dir="$1" label="$2" file="$3" reason err rc
+  shift 3
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect rejection naming: $(printf '%s; ' "$@"))"
+  rc=0
+  "$DOCUMENT_RANK_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "negative case '${label}' was accepted; the document type rank check is broken"
+    return 1
+  fi
+  if [[ "$rc" -ne 1 ]]; then
+    fail "document type rank check exited ${rc} on '${label}' — expected 1: $(<"$err")"
+    return 1
+  fi
+  for reason in "$@"; do
+    if ! grep -F -q -- "$reason" "$err"; then
+      fail "negative case '${label}' exited 1 but stderr does not name '${reason}'"
+      return 1
+    fi
+  done
+  echo "ok: rejected ${label}"
+}
+
+accept_document_rank_plist() {
+  local dir="$1" label="$2" file="$3" err rc
+  err="$dir/${label}.err"
+  echo "check: ${label} (expect acceptance)"
+  rc=0
+  "$DOCUMENT_RANK_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    fail "accept case '${label}' failed (exit ${rc}): $(<"$err")"
+    return 1
+  fi
+  echo "ok: accepted ${label}"
+}
+
+# Prints the complete string at a key path followed by "|", so a trailing newline in the
+# value stays visible to expect_equal. Fails when the value is not a string.
+exact_plist_string() {
+  local file="$1" path="$2" kind out
+  kind="$(plutil -type "$path" "$file")" || { fail "cannot read the type of $path in $file"; return 1; }
+  [[ "$kind" == "string" ]] || { fail "$path in $file is a $kind, expected a string"; return 1; }
+  out="$(plutil -extract "$path" raw -o - "$file" && printf x)" || { fail "cannot read $path in $file"; return 1; }
+  out="${out%x}"
+  printf '%s|' "${out%$'\n'}"
+}
+
+# Runs the rank checker with a plutil wrapper first on PATH. The wrapper makes
+# `plutil -type KEYPATH` write a marker file, print "injected plutil read failure" and
+# exit 70, and passes every other call to /usr/bin/plutil. The checker must exit 2 and name KEYPATH:
+# a failed query is no verdict, never an absent key and never a pass.
+reject_rank_tool_failure() {
+  local dir="$1" label="$2" file="$3" key_path="$4" wrapper_dir err rc mark
+  wrapper_dir="$dir/plutil-wrapper"
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/plutil" <<'WRAPPER'
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" == "-type" && "${2:-}" == "$INJECT_PLUTIL_FAILURE_PATH" ]]; then
+  : >"$INJECT_PLUTIL_FAILURE_MARK"
+  echo "injected plutil read failure" >&2
+  exit 70
+fi
+exec /usr/bin/plutil "$@"
+WRAPPER
+  chmod +x "$wrapper_dir/plutil"
+  err="$dir/${label}.err"
+  mark="$dir/${label}.injected"
+  rm -f "$mark"
+  echo "check: ${label} (expect exit 2 naming: ${key_path})"
+  rc=0
+  INJECT_PLUTIL_FAILURE_PATH="$key_path" INJECT_PLUTIL_FAILURE_MARK="$mark" PATH="$wrapper_dir:$PATH" \
+    "$DOCUMENT_RANK_CHECK" "$file" >"$dir/${label}.out" 2>"$err" || rc=$?
+  if [[ ! -e "$mark" ]]; then
+    fail "tool-failure case '${label}' never called plutil -type ${key_path} (exit ${rc}) — the wrapper's key path no longer matches the checker"
+    return 1
+  fi
+  if [[ "$rc" -ne 2 ]]; then
+    fail "rank check exited ${rc} on '${label}' when plutil -type ${key_path} failed — expected 2: $(<"$err")"
+    return 1
+  fi
+  if ! grep -F -q -- "ERROR: $file: plutil could not read the type of ${key_path}" "$err"; then
+    fail "tool-failure case '${label}' exited 2 but stderr does not name ${key_path}"
+    return 1
+  fi
+  echo "ok: ${label} exits 2"
+}
+
+# Writes a copy of a plist with one mutation applied; fails when the copy matches the original.
+mutated_rank_copy() {
+  local original="$1" copy="$2"
+  shift 2
+  cp "$original" "$copy"
+  plutil "$@" "$copy" || { fail "could not apply plutil $* to ${copy}"; return 1; }
+  if cmp -s "$original" "$copy"; then
+    fail "could not build ${copy} — the copy matches ${original}"
+    return 1
+  fi
+}
+
+# The built app must rank its own type Owner and the plain text and RTF import
+# Alternate, so it does not become the default app for every .txt and .rtf (ITMS-90788).
+# Rejects the historical rankless Info.plist and a built copy with either rank removed
+# or an unknown rank; accepts the built
+# plist, the INFOPLIST_FILE the configuration reads and every committed Configuration plist.
+check_built_document_type_ranks() {
+  local repo_root="$1" dir="$2" plist="$3" info_plist="$4" copy config_plist rc hist
+  mkdir -p "$dir"
+  accept_document_rank_plist "$dir" "built-Info.plist-ranks" "$plist"
+  expect_equal "CFBundleDocumentTypes[0] CFBundleTypeName" \
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.0.CFBundleTypeName)" "CueGlass Script|"
+  expect_equal "LSHandlerRank of the CueGlass Script document type" \
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.0.LSHandlerRank)" "Owner|"
+  expect_equal "CFBundleDocumentTypes[1] CFBundleTypeName" \
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.1.CFBundleTypeName)" "Text Import|"
+  expect_equal "LSHandlerRank of the Text Import document type" \
+    "$(exact_plist_string "$plist" CFBundleDocumentTypes.1.LSHandlerRank)" "Alternate|"
+  echo "ok: built app ranks CueGlass Script Owner and Text Import Alternate"
+
+  hist="$dir/historical-d8bc97b.Info.plist"
+  rc=0
+  git show "${HISTORICAL_RANKLESS_INFO_PLIST_COMMIT}:CueFlow/Resources/Info.plist" >"$hist" || rc=$?
+  if [[ "$rc" -ne 0 || ! -s "$hist" ]]; then
+    fail "commit ${HISTORICAL_RANKLESS_INFO_PLIST_COMMIT} is not reachable from this worktree (git show exited ${rc}). Fetch that commit in this worktree and rerun. The historical rankless Info.plist must be rejected, not skipped."
+    return 1
+  fi
+  reject_document_rank_plist "$dir" "historical-d8bc97b" "$hist" \
+    "CFBundleDocumentTypes.0.LSHandlerRank is missing for 'CueGlass Script'" \
+    "CFBundleDocumentTypes.1.LSHandlerRank is missing for 'Text Import'"
+
+  copy="$dir/no-rank-script.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -remove CFBundleDocumentTypes.0.LSHandlerRank
+  reject_document_rank_plist "$dir" "no-rank-script" "$copy" "CFBundleDocumentTypes.0.LSHandlerRank is missing for 'CueGlass Script'"
+
+  copy="$dir/no-rank-import.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -remove CFBundleDocumentTypes.1.LSHandlerRank
+  reject_document_rank_plist "$dir" "no-rank-import" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is missing for 'Text Import'"
+
+  copy="$dir/unknown-rank.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Primary
+  reject_document_rank_plist "$dir" "unknown-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Primary'"
+
+  copy="$dir/multiline-rank.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string $'Owner\nPrimary'
+  reject_document_rank_plist "$dir" "multiline-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Owner"
+
+  copy="$dir/trailing-newline-rank.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string $'Alternate\n'
+  reject_document_rank_plist "$dir" "trailing-newline-rank" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is 'Alternate"
+
+  copy="$dir/dictionary-rank-string-value.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -json '{"Owner":"invalid"}'
+  reject_document_rank_plist "$dir" "dictionary-rank-string-value" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is a dictionary"
+
+  copy="$dir/dictionary-rank-bool-value.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -json '{"Alternate":false}'
+  reject_document_rank_plist "$dir" "dictionary-rank-bool-value" "$copy" "CFBundleDocumentTypes.1.LSHandlerRank is a dictionary"
+
+  copy="$dir/rank-owner.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Owner
+  accept_document_rank_plist "$dir" "rank-owner" "$copy"
+  copy="$dir/rank-default.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string Default
+  accept_document_rank_plist "$dir" "rank-default" "$copy"
+  copy="$dir/rank-none.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -replace CFBundleDocumentTypes.1.LSHandlerRank -string None
+  accept_document_rank_plist "$dir" "rank-none" "$copy"
+  copy="$dir/no-document-types.Info.plist"
+  mutated_rank_copy "$plist" "$copy" -remove CFBundleDocumentTypes
+  accept_document_rank_plist "$dir" "no-document-types" "$copy"
+
+  reject_rank_tool_failure "$dir" "plutil-fails-on-document-types" "$plist" CFBundleDocumentTypes
+  reject_rank_tool_failure "$dir" "plutil-fails-on-rank" "$plist" CFBundleDocumentTypes.1.LSHandlerRank
+
+  copy="$dir/rank-not-a-dictionary.Info.plist"
+  echo '"Owner"' >"$copy"
+  rc=0
+  "$DOCUMENT_RANK_CHECK" "$copy" >"$dir/rank-not-a-dictionary.out" 2>"$dir/rank-not-a-dictionary.err" || rc=$?
+  if [[ "$rc" -ne 2 ]]; then
+    fail "document type rank check exited ${rc} on a plist whose root is not a dictionary — expected 2"
+    return 1
+  fi
+  echo "ok: rank-not-a-dictionary exits 2"
+
+  accept_document_rank_plist "$dir" "infoplist-file-ranks" "$info_plist"
+  while IFS= read -r config_plist; do
+    accept_document_rank_plist "$dir" "$(basename "$config_plist")-ranks" "$repo_root/$config_plist"
+  done < <(git ls-files 'Configuration/*plist*')
+}
+
 main() {
   local repo_root products app entitlements plist
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -451,6 +650,8 @@ main() {
   plutil -extract NSMicrophoneUsageDescription raw "$plist" >/dev/null \
     || { fail "NSMicrophoneUsageDescription is missing from the built Info.plist"; return 1; }
   check_built_document_type "$repo_root/.build/app-store-config-negative" "$plist"
+  check_built_document_type_ranks "$repo_root" "$repo_root/.build/app-store-config-negative" "$plist" \
+    "$repo_root/$(setting INFOPLIST_FILE)"
   echo "PASS: ReleaseAppStore configuration (unsigned build; signing and App Store validation NOT RUN)"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
