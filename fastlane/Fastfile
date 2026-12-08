@@ -5,6 +5,8 @@
 # mac beta and mac release still require that key. Those upload lanes are NOT RUN.
 # The manual-signing form of mac build is NOT RUN in this tree.
 
+require_relative "what_to_test"
+
 default_platform(:mac)
 
 REQUIRED_API_KEY_VARIABLES = %w[
@@ -42,6 +44,13 @@ def app_store_provisioning_profile_name
   configured.empty? ? DEFAULT_APP_STORE_PROVISIONING_PROFILE : configured
 end
 
+def testflight_what_to_test
+  root = File.expand_path("..", __dir__)
+  WhatToTest.read(File.join(root, "fastlane/testflight/what-to-test.txt"), File.join(root, "project.yml"))
+rescue WhatToTest::Refused => e
+  UI.user_error!(e.message)
+end
+
 platform :mac do
   desc "Build the ReleaseAppStore configuration and export a Mac App Store package"
   lane :build do
@@ -70,10 +79,14 @@ platform :mac do
   lane :beta do
     # Fail before the archive when the upload key is missing.
     app_store_connect_credentials
+    # Fail before the archive when the text is missing or belongs to an earlier build.
+    what_to_test = testflight_what_to_test
     build
     upload_to_testflight(
       api_key: app_store_connect_key_for_upload,
       pkg: lane_context[SharedValues::PKG_OUTPUT_PATH] || "fastlane/build/CueGlass.pkg",
+      changelog: what_to_test,
+      # With a changelog this still waits until the build appears, sets the text, and stops.
       skip_waiting_for_build_processing: true
     )
   end

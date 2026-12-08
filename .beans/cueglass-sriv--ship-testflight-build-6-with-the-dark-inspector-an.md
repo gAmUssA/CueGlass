@@ -8,5 +8,6 @@ updated_at: 2026-12-07T23:48:19Z
 ---
 
 - [x] Raise the build number to 6
-- [ ] mac beta uploads the build
-- [ ] Build finishes processing and testers can install it
+- [x] mac beta uploads the build
+- [x] Build finished processing (VALID) and What to Test is set
+- [ ] Testers can install it (external group assignment is the owner's)

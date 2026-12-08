@@ -656,6 +656,7 @@ main() {
   echo "ok: entitlements are exactly the six provisional keys"
   negative_cases "$repo_root/.build/app-store-config-negative" "$entitlements"
   check_fastfile_shared_values "$repo_root" "$repo_root/.build/app-store-config-negative"
+  ruby "$repo_root/scripts/test-what-to-test.rb" || fail "What to Test guard cases failed"
   check_fastfile_manual_signing "$repo_root" "$repo_root/.build/app-store-config-negative"
   check_document_type_identifiers "$repo_root" "$repo_root/.build/app-store-config-negative" \
     "$repo_root/$(setting INFOPLIST_FILE)"
