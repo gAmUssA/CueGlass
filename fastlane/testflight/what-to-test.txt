@@ -1,0 +1,8 @@
+build: 6
+What's new since build 5
+- Dark appearance: the right-hand inspector is now readable when the app starts in Dark mode.
+- Follow Voice: fixed a case where scrolling stopped one word short when you started re-reading a passage.
+
+Please check
+- Launch with macOS in Dark mode and look through the Text, Playback and Present tabs. Switch between Light and Dark while the app is open.
+- With Follow Voice on, read a paragraph, then go back and read it again. Tell us if the scroll stalls or jumps ahead.
