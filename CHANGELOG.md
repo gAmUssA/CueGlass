@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open the editor window in the center of the screen instead of near the lower-left corner.
 - `fastlane mac beta` sets the TestFlight What to Test text from `fastlane/testflight/what-to-test.txt` and refuses text written for an earlier build.
 - Raise the build number from 5 to 6 (version stays 0.3.0) to ship the Dark appearance and Follow Voice fixes to TestFlight.
 - Compile the developer window-capture diagnostic only in Debug builds.

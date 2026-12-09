@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-06T20:59:29Z
-updated_at: 2026-12-09T00:38:54Z
+updated_at: 2026-12-09T01:05:13Z
 ---
 
 App Store Connect rejected the fastlane mac beta upload with error 90847 (owner-observed): the .cueflow document type used the placeholder identifier com.example.cueflow.script, and Apple disallows identifiers starting with com.example. Rename it to io.gamov.cueglass.script. The .cueflow extension, public.json conformance and file format do not change. Bundle identifiers for the local configurations stay com.example.cueflow.
@@ -24,3 +24,5 @@ App Store Connect rejected the fastlane mac beta upload with error 90847 (owner-
 ## Update (2026-12-08)
 
 Build processing and TestFlight availability are now confirmed for later builds: build 6 processed VALID and Apple approved it for beta testing. Earlier 'processing not confirmed' lines are historical.
+
+2026-12-08: the owner reports .cueflow files open normally. Whether one was saved before the rename is not stated.
