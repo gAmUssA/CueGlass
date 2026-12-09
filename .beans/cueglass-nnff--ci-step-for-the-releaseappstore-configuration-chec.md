@@ -1,11 +1,11 @@
 ---
 # cueglass-nnff
 title: CI step for the ReleaseAppStore configuration check
-status: todo
+status: scrapped
 type: task
 priority: low
 created_at: 2026-11-03T17:47:26Z
-updated_at: 2026-11-28T20:13:34Z
+updated_at: 2026-12-09T00:38:54Z
 parent: cueglass-gzi5
 ---
 
@@ -13,3 +13,7 @@ Wire scripts/test-app-store-config.sh into .github/workflows/macos-release.yml a
 
 - [ ] Add the workflow step in a PR scoped as a CI change
 - [ ] Confirm the step runs green in Actions
+
+## Reasons for Scrapping
+
+Duplicate of cueglass-83mm, which covers the same CI step plus bundle install. The detail was copied there.

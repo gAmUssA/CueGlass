@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-11-03T03:47:52Z
-updated_at: 2026-11-28T21:08:00Z
+updated_at: 2026-12-09T00:38:54Z
 parent: cueglass-gzi5
 blocked_by:
     - cueglass-sx4d
@@ -39,3 +39,7 @@ OBSERVED, recorded from the lead's run on the owner's Mac and not re-run in this
 OBSERVED 2026-12-06, recorded from the lead's runs on the owner's Mac. `bundle exec fastlane mac beta` ran from the shared checkout three times. (1) Before the app record existed: the package built and was signed, then `upload_to_testflight` stopped with "Couldn't find app 'io.gamov.cueglass'". (2) After the owner created the App Store Connect app record (macOS, bundle id `io.gamov.cueglass`, name "CueGlass: Teleprompter for Mac", SKU `cueglass-mac`; the name "CueGlass" was already taken): the upload reached App Store Connect and was rejected with error 90847, because the `.cueflow` document type used a `com.example.` identifier (fixed by ADR 0017, PR 25). (3) At main `bad7f70`: exit 0 with "Successfully uploaded package to App Store Connect". The lane skips waiting for build processing, so processing, TestFlight availability, validation results from Apple's later checks, and review are NOT confirmed. The owner's App Store Connect API key authenticated and the upload was accepted; that shows this key is enough to upload, not which role is the minimum.
 
 NOT RUN: mac release, confirmation that the build processed and appears in TestFlight, and review. Notarization is not a step of this path. The minimum App Store Connect role needed for upload is unconfirmed.
+
+## Update (2026-12-08)
+
+Build processing and TestFlight availability are now confirmed for later builds: build 6 processed VALID and Apple approved it for beta testing. Earlier 'processing not confirmed' lines are historical.
