@@ -1,11 +1,11 @@
 ---
 # cueglass-w4c7
 title: Keep catch-up pace across placement-only Camera Dock edits and align the Dock explainer with ADR 0012
-status: in-progress
+status: completed
 type: bug
 priority: high
 created_at: 2026-10-17T19:46:38Z
-updated_at: 2026-10-17T20:00:28Z
+updated_at: 2026-12-09T00:38:54Z
 parent: cueglass-aeqt
 ---
 
@@ -19,4 +19,8 @@ GitHub issues #6 and #7, carried from the 0.3.0 release reviews on PR #5 (Copilo
 - [x] Route the three placement-only paths through the shared placement-map refresh; keep render() for viewport size changes and placement failures.
 - [x] Reword OperatorWindowController.cameraDockExplainer and the README Camera Dock line per ADR 0012; update the explainer regression.
 - [x] Run the Core and native suites, strict swift-format, beans check, git diff --check and the universal unsigned ReleaseLocal build (Core 114, native 172, format clean, beans check success, diff check clean, universal 0.3.0/build 3 ReleaseLocal build succeeded on 2026-10-17).
-- [ ] Push fix/cueglass-030-followups and record its CI runs.
+- [x] Push fix/cueglass-030-followups and record its CI runs.
+
+## Summary of Changes
+
+Placement-only Camera Dock edits keep the catch-up pace, and the explainer matches ADR 0012. PR #8 (head a055d34) merged as c67048b on 2026-10-17; build-and-package succeeded in runs 39065734158 and 39068522392. Issues #6 and #7 are closed.

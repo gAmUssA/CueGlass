@@ -1,11 +1,11 @@
 ---
 # cueglass-1fig
 title: Prepare and publish CueGlass 0.3.0
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-10-17T04:58:08Z
-updated_at: 2026-11-03T03:47:52Z
+updated_at: 2026-12-09T00:38:54Z
 ---
 
 Prepare the completed Claude Camera Dock, microphone continuity, and Quiet Studio work for the next release. User authorization: initiate preparation for merge and cutting next release.
@@ -16,7 +16,7 @@ Prepare the completed Claude Camera Dock, microphone continuity, and Quiet Studi
 - [x] Resolve blocking findings and document remaining hardware observations. Blocking findings closed through cueglass-f01c, cueglass-nj97, cueglass-j71o, cueglass-ssfp and cueglass-ta8r (final7 independent re-check PASS, review 5559397563 at e021d43); the owner's three accepted r11 observations and every remaining Pending row are recorded in docs/MANUAL_TEST_PLAN.md and carried in cueglass-feeg.
 - [x] Open PR, pass CI and review gates, merge, and publish unsigned/unnotarized GitHub assets. PR #5 (release(cueglass): ship CueGlass 0.3.0), exact-head CI 39057584583 success, merged 2026-10-17T19:10:44Z as 80d23b81f641164eeaff695169e791637cb9db93; tag v0.3.0 at that merge; publish run 39061330997 success; prerelease published 2026-10-17T19:18:11Z with CueGlass-v0.3.0-macOS-UNSIGNED-UNNOTARIZED.zip, its .sha256 and UNNOTARIZED.txt.
 - [x] Verify downloadable assets. Downloaded from the v0.3.0 release on 2026-10-17: `shasum -a 256 --check` OK and `unzip -t` reports no errors.
-- [ ] Clean up merged worktrees. On 2026-10-17 `git worktree list` still shows cueglass-release-030 (release/cueglass-030, merged), cueglass-030-tester, cueglass-030-final-reviewer/-tester, cueglass-030-final2-reviewer/-tester and cueglass-030-final3-reviewer; the lead owns their removal.
+- [x] Clean up merged worktrees. On 2026-10-17 `git worktree list` still shows cueglass-release-030 (release/cueglass-030, merged), cueglass-030-tester, cueglass-030-final-reviewer/-tester, cueglass-030-final2-reviewer/-tester and cueglass-030-final3-reviewer; the lead owns their removal.
 
 ## Preparation result — 2026-10-17
 
@@ -47,3 +47,7 @@ v0.3.0 is merged and published (details on the checklist above). This Bean stays
 ## Superseded (2026-11-03)
 
 No binaries are published from GitHub any more; distribution is the Mac App Store. See cueglass-lzu7 and cueglass-p76i.
+
+## Summary of Changes
+
+CueGlass 0.3.0 was merged (PR #5) and published as a prerelease, as recorded above. On 2026-12-08 `git worktree list` showed only the main checkout, which closes the last item.
