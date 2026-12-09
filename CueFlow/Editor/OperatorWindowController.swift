@@ -539,6 +539,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     window.toolbar = toolbar
     window.minSize = CGSize(width: 980, height: 640)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
+    window.center()
     window.contentView?.layoutSubtreeIfNeeded()
     balancePanes()
     preview.reflection.viewport.driver = DisplayLinkDriver(

@@ -226,6 +226,14 @@ import Testing
     second.close()
     controller.close()
   }
+  @Test func newOperatorWindowOpensCentered() throws {
+    let controller = OperatorWindowController(document: ScriptDocument())
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    let opened = window.frame.origin
+    window.center()
+    #expect(window.frame.origin == opened)
+  }
   @Test func outputLossRetainsLastPresentedPosition() throws {
     let display = try #require(DisplayDescriptor.all().first)
     let doc = ScriptDocument()
