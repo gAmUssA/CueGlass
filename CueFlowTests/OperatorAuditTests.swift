@@ -908,7 +908,12 @@ extension OperatorAuditTests {
     #expect(!c.isFocusMode && c.isInspectorVisible == inspectorWasVisible)
     #expect(window.frame == originalFrame)
     for size in [CGSize(width: 1002, height: 800), CGSize(width: 980, height: 640)] {
-      window.setFrame(CGRect(origin: originalFrame.origin, size: size), display: false)
+      // AppKit can cap the requested height on a short display before the inspector opens.
+      let requested = CGRect(origin: originalFrame.origin, size: size)
+      let fitted = window.constrainFrameRect(requested, to: window.screen)
+      window.setFrame(requested, display: false)
+      let resizedFrame = window.frame
+      #expect(resizedFrame.size == fitted.size)
       c.balancePanes()
       #expect(!c.isInspectorVisible && c.preview.frame.width >= 540)
       #expect(c.authoritative.text.textContainer?.size == layoutSize)
@@ -918,8 +923,9 @@ extension OperatorAuditTests {
       #expect(c.preview.frame.minY - c.transportChrome.frame.maxY < 60)
       c.toggleInspector()
       #expect(c.inspectorPopover?.isShown == true)
-      #expect(window.frame.size == size)
+      #expect(window.frame == resizedFrame)
       c.toggleInspector()
+      #expect(window.frame == resizedFrame)
       #expect(c.inspectorItem?.isCollapsed == true)
       #expect(
         abs(c.preview.frame.height - c.preview.frame.width * logical.height / logical.width) < 1)
