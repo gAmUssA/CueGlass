@@ -311,7 +311,33 @@ import QuartzCore
         .height * anchor.intraLineFraction)
   }
 }
+/// An optical alignment target lives above the prompt, outside the document and TextKit.
+@MainActor final class CalibrationTarget: NSView {
+  var guideFraction = 0.4 { didSet { needsDisplay = true } }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.black.setFill()
+    bounds.fill()
+    let size = min(bounds.width / 22, bounds.height / 6)
+    let guide = bounds.height * (1 - guideFraction)
+    NSColor.systemOrange.setFill()
+    NSRect(x: 0, y: guide, width: bounds.width, height: max(2, size / 18)).fill()
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.alignment = .center
+    for (index, label) in ["↑ UP", "LEFT ←  ABC 123  → RIGHT", "DOWN ↓"].enumerated() {
+      let y = bounds.midY + CGFloat(1 - index) * bounds.height * 0.32
+      label.draw(
+        in: NSRect(x: 0, y: y - size * 0.7, width: bounds.width, height: size * 1.4),
+        withAttributes: [
+          .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold),
+          .foregroundColor: NSColor.white, .paragraphStyle: paragraph,
+        ])
+    }
+  }
+}
 @MainActor final class ReflectionContainerView: NSView {
+  let calibrationTarget = CalibrationTarget()
+
   let viewport = PrompterViewport(frame: .zero)
   var horizontal = false { didSet { needsLayout = true } }
   var vertical = false { didSet { needsLayout = true } }
@@ -319,11 +345,19 @@ import QuartzCore
     super.init(frame: frame)
     wantsLayer = true
     addSubview(viewport)
+    calibrationTarget.isHidden = true
+    calibrationTarget.autoresizingMask = [.width, .height]
+    calibrationTarget.wantsLayer = true
+    calibrationTarget.layerContentsRedrawPolicy = .onSetNeedsDisplay
+    calibrationTarget.setAccessibilityLabel("Calibration pattern")
+    addSubview(calibrationTarget)
   }
   required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
   override func layout() {
     super.layout()
     viewport.frame = bounds
+    calibrationTarget.frame = bounds
+    calibrationTarget.needsDisplay = true
     let a = Affine2D.reflection(
       width: bounds.width, height: bounds.height, horizontal: horizontal, vertical: vertical)
     var transform = CATransform3DIdentity
@@ -335,6 +369,28 @@ import QuartzCore
   }
 }
 @MainActor final class ScaledPreviewContainer: NSView {
+  override var acceptsFirstResponder: Bool { true }
+  override func becomeFirstResponder() -> Bool {
+    needsDisplay = true
+    return true
+  }
+  override func resignFirstResponder() -> Bool {
+    needsDisplay = true
+    return true
+  }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    super.hitTest(point) == nil ? nil : self
+  }
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(self)
+  }
+  override func scrollWheel(with event: NSEvent) {
+    reflection.viewport.onScrub?(event)
+  }
+  override func drawFocusRingMask() {
+    NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+  }
+  override var focusRingMaskBounds: NSRect { bounds }
   let reflection = ReflectionContainerView(frame: .zero)
   let placementMapView = CameraDockPlacementMapView(frame: .zero)
   var logicalSize = CGSize(width: 1280, height: 720) {
@@ -346,6 +402,11 @@ import QuartzCore
   }
   override init(frame: NSRect) {
     super.init(frame: frame)
+    focusRingType = .exterior
+    setAccessibilityElement(true)
+    setAccessibilityRole(.group)
+    setAccessibilityLabel("Prompt preview")
+    setAccessibilityHelp("Focus to use playback shortcuts. Scroll to scrub.")
     addSubview(reflection)
     placementMapView.isHidden = true
     addSubview(placementMapView)

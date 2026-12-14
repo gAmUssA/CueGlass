@@ -117,6 +117,13 @@ struct StageFooter: View {
         ).textFieldStyle(.roundedBorder).frame(width: 54)
         Text("lpm").font(.system(size: 11)).foregroundStyle(.secondary)
       }
+      if state.calibrating {
+        HStack {
+          Text("Calibration pattern").font(.headline)
+          Spacer()
+          Button("Done") { controller.endCalibration() }
+        }
+      }
       if state.active && state.voiceActive {
         HStack(spacing: 8) {
           Circle().fill(state.voiceSuspended ? .orange : .green).frame(width: 6, height: 6)
@@ -203,6 +210,10 @@ struct StageFooter: View {
   {
     guard let controller else { return false }
     let chord = chord(event)
+    if chord.key == "escape", controller.state.calibrating {
+      controller.endCalibration()
+      return true
+    }
     if chord.key == "escape", controller.output != nil || controller.floating != nil {
       controller.hideOutput()
       return true

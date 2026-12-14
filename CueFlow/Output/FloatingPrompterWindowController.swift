@@ -905,7 +905,7 @@ struct FloatingGrip: View {
   unowned let controller: OperatorWindowController
 
   var canPlay: Bool {
-    !controller.script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    controller.session.snapshot != nil || controller.script.hasReadableSource
   }
   var statusText: String {
     if controller.cameraDockCameraMayBeElsewhere {

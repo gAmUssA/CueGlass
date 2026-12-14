@@ -3451,29 +3451,21 @@ import Testing
       })
   }
 
-  @Test func cameraDockCanOpenForAnEmptyScriptWithoutStartingPlayback() async throws {
+  @Test func cameraDockRejectsAnEmptyScriptBeforeLockingTheEditor() throws {
     let document = ScriptDocument()
     document.source = NSAttributedString(string: "")
     let c = OperatorWindowController(document: document)
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
     c.state.selectedDisplay = display.selectionKey
-
     c.selectPresentationSurface("cameraDock")
-    let dock = try #require(c.cameraDock)
-    dock.reflection.viewport.driver?.stop()
-    dock.reflection.viewport.driver = nil
-    await settle(c)
-
-    #expect(c.script.source.string.isEmpty)
-    #expect(c.session.snapshot != nil)
-    #expect(c.session.state != .running)
+    #expect(c.cameraDock == nil)
+    #expect(c.session.snapshot == nil)
+    #expect(c.session.state == .idle)
     #expect(!c.session.timeline.running)
-    #expect(c.cameraDock != nil)
-    #expect(
-      CameraDockGrip(state: c.state, controller: c).statusText == "Ready")
+    #expect(c.editor.isEditable && !c.state.active)
     #expect(!CameraDockGrip(state: c.state, controller: c).canPlay)
-    #expect(dock.root?.cameraDockControls?.playbackButton.isEnabled == false)
+    #expect(PresentationCoordinator.shared.owner !== c)
   }
 
   @Test func cameraDockDoesNotRequestMicrophoneAndTimedPlaybackWorksWhenDenied()

@@ -95,6 +95,9 @@ struct VoiceStartIntent: Equatable {
             "The newer script is still downloading. The current take was kept. Try Load Latest after download finishes."
         ])
     }
+    guard doc.hasReadableSource else {
+      throw ScriptDocument.emptyScriptError
+    }
     let nextStyle = doc.model.readingStyle
     let advance = PresentationFont.lineAdvance(nextStyle)
     let pace = try SpeedModel(
@@ -327,9 +330,7 @@ struct VoiceStartIntent: Equatable {
     }
   }
   func loadLatest(_ doc: ScriptDocument) throws {
-    invalidateVoiceStartIntent("Load Latest")
-    endVoice()
-    guard state != .running, state != .countingDown else {
+    guard state == .paused else {
       throw CocoaError(.validationMissingMandatoryProperty)
     }
     // Prepare and validate every replacement value before touching the existing take (T3).
@@ -341,6 +342,8 @@ struct VoiceStartIntent: Equatable {
     if same {
       try candidate.timeline.seek(to: try position(at: effectiveTime), at: candidate.effectiveTime)
     }
+    invalidateVoiceStartIntent("Load Latest")
+    endVoice()
     deferredStart = nil
     snapshot = candidate.snapshot
     timeline = candidate.timeline

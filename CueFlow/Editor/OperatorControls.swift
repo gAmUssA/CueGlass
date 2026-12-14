@@ -369,7 +369,8 @@ struct OperatorControls: View {
         }
         HStack {
           Spacer()
-          Button("Calibration Pattern…") { controller.calibration() }
+          Button(state.calibrating ? "Done" : "Calibration Pattern") { controller.calibration() }
+            .disabled(state.running || state.voiceActive)
         }
       }
     } header: {

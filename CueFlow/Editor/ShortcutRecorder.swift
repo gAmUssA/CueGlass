@@ -36,16 +36,50 @@ extension PlaybackCommand {
 }
 extension OperatorWindowController {
   func otherFonts() {
-    NSFontManager.shared.target = self
-    NSFontManager.shared.setSelectedFont(PresentationFont.resolve(state.style), isMultiple: false)
-    NSFontManager.shared.orderFrontFontPanel(nil)
-  }
-  @objc func changeFont(_ sender: NSFontManager) {
-    let font = sender.convert(PresentationFont.resolve(state.style))
-    var style = state.style
-    style.fontIdentifier = font.fontName
-    style.fontSize = font.pointSize
-    changeStyle(style)
+    guard let window, state.style.mode == .normalized else { return }
+    // A document sheet keeps the shared Fonts panel free for editor formatting.
+    let chooser = NSAlert()
+    chooser.messageText = "Choose a prompt font"
+    chooser.informativeText =
+      "This changes the prompt for this script. The editor keeps its formatting."
+    let families = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 290, height: 26))
+    families.setAccessibilityLabel("Prompt font family")
+    families.addItems(withTitles: ["System", "System Serif"])
+    families.menu?.addItem(.separator())
+    families.addItems(
+      withTitles: NSFontManager.shared.availableFontFamilies.filter {
+        !$0.hasPrefix(".")
+      }.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+    if state.style.fontIdentifier != nil,
+      let name = PresentationFont.resolve(state.style).familyName
+    {
+      families.selectItem(withTitle: name)
+    } else {
+      families.selectItem(at: state.style.systemDesign == .serif ? 1 : 0)
+    }
+    chooser.accessoryView = families
+    chooser.addButton(withTitle: "Use Font")
+    chooser.addButton(withTitle: "Cancel")
+    chooser.beginSheetModal(for: window) { [weak self] response in
+      guard response == .alertFirstButtonReturn, let self,
+        self.state.style.mode == .normalized
+      else { return }
+      var style = self.state.style
+      style.systemDesign = families.indexOfSelectedItem == 1 ? .serif : .default
+      if families.indexOfSelectedItem < 2 {
+        style.fontIdentifier = nil
+      } else if let family = families.titleOfSelectedItem,
+        let font = NSFontManager.shared.font(
+          withFamily: family, traits: [], weight: 5, size: style.fontSize),
+        !font.fontName.hasPrefix(".")
+      {
+        style.fontIdentifier = font.fontName
+      } else {
+        self.state.status = "Choose another font. This family is unavailable."
+        return
+      }
+      if style != self.state.style { self.changeStyle(style) }
+    }
   }
   func recordShortcut(_ command: PlaybackCommand) {
     let panel = NSPanel(

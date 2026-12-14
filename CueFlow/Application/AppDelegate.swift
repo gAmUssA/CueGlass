@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     add(playback, "Next Paragraph", #selector(nextParagraph))
     add(playback, "Reverse Direction", #selector(reverse))
     add(playback, "Stop Take", #selector(stopTakeAction))
+    add(playback, "Focus Preview", #selector(focusPreview))
     let view = menu("View")
     add(
       view, "Controls", #selector(controlsAction), "k",
@@ -207,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   @objc func floatingAction() { current?.floatingAction() }
   @objc func cameraDockAction() { current?.cameraDockAction() }
   @objc func toggleInspector() { current?.toggleInspector() }
+  @objc func focusPreview() { current?.focusPreview() }
   @objc func toggle() { current?.toggle() }
   @objc func faster() { current?.adjustSpeed(1) }
   @objc func slower() { current?.adjustSpeed(-1) }

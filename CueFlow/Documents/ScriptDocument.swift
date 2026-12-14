@@ -2,7 +2,63 @@ import AppKit
 import CueFlowCore
 import os
 
+/// AppKit consumes a text undo even when its text view is read-only. Only document
+/// operations explicitly marked as presentation changes can run during a take.
+@MainActor final class ScriptUndoManager: UndoManager {
+  enum PresentationEdit: String {
+    case pace = "Change Reading Pace"
+    case style = "Change Prompt Style"
+  }
+  var sourceLocked = false
+  private var includesText = false
+
+  func recordTextEdit() {
+    guard groupingLevel > 0 else { return }
+    includesText = true
+    if #available(macOS 15, *) {
+      setActionUserInfoValue(false, forKey: .init("CueGlassPresentation"))
+    }
+  }
+  func record(_ action: PresentationEdit) {
+    guard !includesText else { return }
+    setActionName(action.rawValue)
+    if #available(macOS 15, *) {
+      setActionUserInfoValue(true, forKey: .init("CueGlassPresentation"))
+    }
+  }
+  override func endUndoGrouping() {
+    super.endUndoGrouping()
+    if groupingLevel == 0 { includesText = false }
+  }
+  private func permits(redo: Bool) -> Bool {
+    guard sourceLocked else { return true }
+    if #available(macOS 15, *) {
+      let key = UndoManager.UserInfoKey("CueGlassPresentation")
+      let value = redo ? redoActionUserInfoValue(forKey: key) : undoActionUserInfoValue(forKey: key)
+      return value as? Bool == true
+    }
+    // macOS 14 has no per-group metadata. Only our two named operations are safe.
+    return PresentationEdit(rawValue: redo ? redoActionName : undoActionName) != nil
+  }
+  override var canUndo: Bool { super.canUndo && permits(redo: false) }
+  override var canRedo: Bool { super.canRedo && permits(redo: true) }
+  override func undo() { if permits(redo: false) { super.undo() } }
+  override func redo() { if permits(redo: true) { super.redo() } }
+}
+
 @MainActor final class ScriptDocument: NSDocument {
+  override init() {
+    super.init()
+    undoManager = ScriptUndoManager()
+  }
+  var scriptUndo: ScriptUndoManager? { undoManager as? ScriptUndoManager }
+  var hasReadableSource: Bool { source.string.contains { !$0.isWhitespace } }
+  static let emptyScriptError = NSError(
+    domain: "CueGlass", code: 6,
+    userInfo: [
+      NSLocalizedDescriptionKey: "Type, paste or drop a TXT or RTF script into the editor to begin."
+    ])
+
   static let nativeType = "io.gamov.cueglass.script"
   static let replaced = Notification.Name("CueFlowDocumentReplaced")
   var source = NSAttributedString(
@@ -43,6 +99,7 @@ import os
       undoManager?.registerUndo(withTarget: self) { $0.replaceSource(previous) }
       undoManager?.setActionName("Edit Script")
     }
+    scriptUndo?.recordTextEdit()
     source = next.copy() as! NSAttributedString
     revision += 1
     NotificationCenter.default.post(name: Self.replaced, object: self)
@@ -50,13 +107,14 @@ import os
   func setStyle(_ style: ReadingStyle) {
     let old = model.readingStyle
     undoManager?.registerUndo(withTarget: self) { $0.setStyle(old) }
+    scriptUndo?.record(.style)
     model.readingStyle = style
     NotificationCenter.default.post(name: Self.replaced, object: self)
   }
   func setPreferredSpeed(_ linesPerMinute: Double) {
     let old = model.preferredSpeedLinesPerMinute
     undoManager?.registerUndo(withTarget: self) { $0.setPreferredSpeed(old) }
-    undoManager?.setActionName("Change Reading Pace")
+    scriptUndo?.record(.pace)
     model.preferredSpeedLinesPerMinute = linesPerMinute
   }
   override func data(ofType typeName: String) throws -> Data {

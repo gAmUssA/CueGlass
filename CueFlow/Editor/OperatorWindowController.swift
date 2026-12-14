@@ -29,6 +29,7 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var horizontal = UserDefaults.standard.bool(forKey: "reflectHorizontal")
   @Published var vertical = UserDefaults.standard.bool(forKey: "reflectVertical")
   @Published var calibrated = false
+  @Published var calibrating = false
   @Published var selectedDisplay = ""
   @Published var displays: [String] = []
   @Published var active = false
@@ -91,6 +92,10 @@ private enum CameraDockReturnSurface {
     if event.modifierFlags.contains(.command),
       CommandRouter.route(event, window: self, controller: controller)
     {
+      return true
+    }
+    if event.keyCode == 53, controller?.state.calibrating == true {
+      controller?.endCalibration()
       return true
     }
     if event.keyCode == 53, controller?.output != nil || controller?.floating != nil {
@@ -344,6 +349,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   private var pendingVoiceRequest: PendingVoiceRequest?
   private var sample: ScriptSnapshot?
+  private var calibrationPreviewSize: CGSize?
   private let voiceCapability: VoiceFollowPlatformCapability
 
   init(document: ScriptDocument, voiceCapabilityOverride: VoiceFollowPlatformCapability? = nil) {
@@ -603,7 +609,15 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   func perform(_ work: () throws -> Void) {
     do { try work() } catch let error as NSError { present(error) }
   }
+  @objc func focusPreview() {
+    window?.makeFirstResponder(preview)
+    restoreChrome()
+  }
   func toggle() {
+    if session.state == .running || session.state == .countingDown {
+      perform { try session.pause() }
+      return
+    }
     if cameraDock != nil { state.cameraDockReady = false }
     if session.voiceSessionActive {
       if voiceCoordinator?.isCommandPaused == true {
@@ -615,12 +629,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       }
       return
     }
-    guard !script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      state.status = "Type, paste or drop a TXT or RTF script to begin."
-      return
-    }
     perform {
       try claimAndPrepare()
+      focusPreview()
       if session.measuring {
         session.invalidateVoiceStartIntent("Play or Pause")
         pendingVoiceRequest = nil
@@ -656,6 +667,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     refresh()
   }
   func stop() {
+    let returningToEditor = session.state != .idle
+    endCalibration()
     pendingVoiceRequest = nil
     voiceCoordinator?.stop()
     // Stop Take never revives the surface or play state the Dock replaced, but Preview
@@ -676,8 +689,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     session.measuring = false
     session.stop()
     PresentationCoordinator.shared.release(self)
+    state.style = script.model.readingStyle
+    session.style = state.style
     render()
     refresh()
+    if returningToEditor { window?.makeFirstResponder(editor) }
   }
   func restart() {
     cancelPendingNavigation()
@@ -783,10 +799,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   func enableTimedScrolling(seconds: Double) {
     perform {
-      if session.state == .idle {
-        try session.prepare(script)
-        render()
-      }
+      try claimAndPrepare()
       if session.measuring {
         session.invalidateVoiceStartIntent("Timed Scrolling")
         pendingVoiceRequest = nil
@@ -799,12 +812,21 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       refresh()
     }
   }
+  private func canBeginTake() -> Bool {
+    guard session.snapshot == nil && !script.hasReadableSource else { return true }
+    window?.makeFirstResponder(editor)
+    present(ScriptDocument.emptyScriptError)
+    return false
+  }
   private func claimAndPrepare() throws {
+    endCalibration()
+    guard canBeginTake() else { throw ScriptDocument.emptyScriptError }
     try PresentationCoordinator.shared.claim(self)
     do {
       if session.state == .idle {
         try session.prepare(script)
         render()
+        focusPreview()
       }
     } catch {
       if session.state == .idle { PresentationCoordinator.shared.release(self) }
@@ -815,10 +837,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     guard let coordinator = voiceCoordinator else { return }
     if resume, coordinator.isCommandPaused {
       coordinator.resumeSpokenCommandPause()
-      return
-    }
-    guard !script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      state.status = "Type, paste or drop a TXT or RTF script to begin."
       return
     }
     do {
@@ -1066,6 +1084,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.running = session.state == .running || session.state == .countingDown
     state.pending = session.pendingRevision
     floating?.root?.updateCameraDockControls()
+    if state.active && editor.isEditable { editor.breakUndoCoalescing() }
+    script.scriptUndo?.sourceLocked = state.active
     editor.isEditable = !state.active
     editor.showsTake = state.active
     editorBanner.isHidden = !state.active
@@ -1153,6 +1173,12 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     output?.reflection.vertical = state.vertical
     // A calibrated preview shows what the live surface shows. Camera Dock never mirrors and
     // replaces the reading guide with its own emphasis, so the preview follows it.
+    for container in [preview.reflection, output?.reflection, floating?.reflection].compactMap({
+      $0
+    }) {
+      container.calibrationTarget.guideFraction = state.style.readingGuideFraction
+      container.calibrationTarget.isHidden = !state.calibrating
+    }
     let dockLive = floating?.isCameraDock == true
     preview.reflection.horizontal = state.calibrated && state.horizontal && !dockLive
     preview.reflection.vertical = state.calibrated && state.vertical && !dockLive
@@ -1199,27 +1225,50 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
   }
   func calibration() {
-    guard session.state == .idle else {
-      state.status = "Stop the take before loading calibration"
+    if state.calibrating {
+      endCalibration()
       return
     }
-    script.replaceSource(
-      NSAttributedString(
-        string:
-          "UP ↑\nLEFT ← 1. CueGlass → RIGHT\n2. Read this asymmetric line\n3. ABC 123 →\nDOWN ↓",
-        attributes: [.font: NSFont.systemFont(ofSize: 18)]))
+    guard !state.running, !session.measuring, !session.voiceSessionActive, cameraDock == nil else {
+      state.status = "Pause playback and stop Follow Voice or Camera Dock to check alignment."
+      return
+    }
+    state.calibrating = true
+    if session.state == .idle { calibrationPreviewSize = session.logicalSize }
+    reflect()
+    focusPreview()
+  }
+  func endCalibration() {
+    guard state.calibrating else { return }
+    state.calibrating = false
+    if let size = calibrationPreviewSize {
+      calibrationPreviewSize = nil
+      output?.onClose = nil
+      output?.close()
+      output = nil
+      PresentationCoordinator.shared.release(self)
+      if session.logicalSize != size {
+        session.logicalSize = size
+        render()
+      }
+    }
+    reflect()
+    refresh()
   }
   static let presentOnOperatorScreenNotice =
     "This screen will be covered. Press Escape or choose Stop Presenting to return."
   func showOutput(confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
-    if output != nil {
-      hideOutput()
-      return
-    }
+    presentOnDisplay(state.selectedDisplay, confirm: confirm)
+  }
+  func presentOnDisplay(
+    _ key: String, confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+  ) {
+    if let output, String(output.displayID) == key { return }
+    guard state.calibrating || canBeginTake() else { return }
     let displays = displayProvider()
     guard
       let display = displays.first(where: {
-        $0.selectionKey == state.selectedDisplay
+        $0.selectionKey == key
       })
     else {
       state.status = "Saved display not connected — choose a display"
@@ -1233,16 +1282,33 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       alert.addButton(withTitle: "Cancel")
       guard confirm(alert) == .alertFirstButtonReturn else { return }
     }
+    // Confirmation can run a nested event loop during a display disconnect.
+    guard
+      let display = displayProvider().first(where: {
+        $0.id == display.id && $0.preference == display.preference && $0.screen === display.screen
+      })
+    else {
+      state.status = Self.presentDisplayDisconnectedChoose
+      return
+    }
     perform {
-      try claimAndPrepare()
-      cameraDockReturnSurface = nil
-      state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
+      if state.calibrating {
+        try PresentationCoordinator.shared.claim(self)
+      } else {
+        try claimAndPrepare()
+      }
+      let next = OutputWindowController(display: display)
       let wasRunning = !session.voiceSessionActive && (session.state == .running || pendingResume)
       try session.pause()
       preservePreparationAnchor()
       pendingPlay = false
       pendingResume = wasRunning
+      selectDisplay(display.selectionKey)
+      output?.onClose = nil
+      output?.close()
+      cameraDockReturnSurface = nil
+      state.cameraDockReady = false
+      state.cameraDockFirstUseCalloutVisible = false
       let dockWasLive = cameraDock != nil
       floating?.onClose = nil
       floating?.close()
@@ -1250,7 +1316,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       // The Dock kept the inspector on its own display; the picker may now name another.
       if dockWasLive { refreshCameraDockPreferencesForTarget(displays: displays) }
       session.logicalSize = display.screen.frame.size
-      let next = OutputWindowController(display: display)
       output = next
       (next.window as? OutputWindow)?.operatorController = self
       next.reflection.viewport.driver = DisplayLinkDriver(
@@ -1262,15 +1327,16 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       next.showWindow(nil)
       next.window?.orderFrontRegardless()
       window?.makeKeyAndOrderFront(nil)
+      focusPreview()
       if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
         UserDefaults.standard.set(
           try JSONEncoder().encode(display.preference), forKey: "displayPreference")
       }
-      showControls()
-      refresh()
+      if state.calibrating { refresh() } else { showControls() }
     }
   }
   func hideOutput() {
+    endCalibration()
     if let cameraDock {
       let destination =
         cameraDockReturnSurface ?? .preview(session.logicalSize, wasRunning: false)
@@ -1331,9 +1397,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
   }
   func outputClosed() {
-    perform { try session.pauseSafely(Self.presentingStoppedRetained) }
-    output?.reflection.viewport.driver?.stop()
     output = nil
+    endCalibration()
+    perform { try session.pauseSafely(Self.presentingStoppedRetained) }
     refresh()
   }
   @objc func screensChanged() {
@@ -1682,7 +1748,7 @@ extension OperatorWindowController {
   }
 
   func showCameraDock() {
-    guard cameraDock == nil else { return }
+    guard cameraDock == nil, canBeginTake() else { return }
     perform {
       let displays = displayProvider()
       guard let display = cameraDockTarget(in: displays) else {
@@ -1764,8 +1830,11 @@ extension OperatorWindowController {
   @objc func cameraDockAction() { showCameraDock() }
 
   func showFloating() {
+    guard let screen = window?.screen ?? NSScreen.main, canBeginTake() else { return }
+    if floating != nil, cameraDock == nil { return }
     perform {
       try claimAndPrepare()
+      let next = FloatingPrompterWindowController(screen: screen, controller: self)
       cameraDockReturnSurface = nil
       state.cameraDockReady = false
       state.cameraDockFirstUseCalloutVisible = false
@@ -1783,8 +1852,6 @@ extension OperatorWindowController {
       floating = nil
       // The Dock kept the inspector on its own display; the picker may now name another.
       if dockWasLive { refreshCameraDockPreferencesForTarget() }
-      guard let screen = window?.screen ?? NSScreen.main else { return }
-      let next = FloatingPrompterWindowController(screen: screen, controller: self)
       floating = next
       session.logicalSize = next.window?.contentView?.bounds.size ?? CGSize(width: 800, height: 400)
       next.reflection.viewport.driver = DisplayLinkDriver(
@@ -2219,7 +2286,9 @@ extension OperatorWindowController {
   }
 
   func updateEditorParagraph() {
-    let offset = session.state == .idle ? nil : authoritative.captureAnchor()?.utf16Offset
+    let offset =
+      session.state == .idle || session.pendingRevision
+      ? nil : authoritative.captureAnchor()?.utf16Offset
     if editor.currentTakeOffset != offset {
       editor.currentTakeOffset = offset
       editor.needsDisplay = true
@@ -2341,19 +2410,6 @@ extension OperatorWindowController {
   @objc func presentOnDisplay(_ sender: NSMenuItem) {
     guard let key = sender.representedObject as? String else { return }
     presentOnDisplay(key)
-  }
-  /// "Present on …" from the View menu: the picker follows the chosen display, then
-  /// Output opens there.
-  func presentOnDisplay(
-    _ key: String, confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
-  ) {
-    if output != nil {
-      output?.onClose = nil
-      output?.close()
-      output = nil
-    }
-    selectDisplay(key)
-    showOutput(confirm: confirm)
   }
   @objc func floatingAction() { showFloating() }
   @objc func stopPresenting() { hideOutput() }
