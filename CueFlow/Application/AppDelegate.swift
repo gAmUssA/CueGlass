@@ -162,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     let view = menu("View")
     add(view, "Focus Preview", #selector(focusPreview), target: self)
+    add(view, "Focus Playback Controls", #selector(focusPlaybackControls), target: self)
     add(
       view, "Show Inspector", #selector(toggleInspector), "i",
       modifiers: [.command, .control], target: self)
@@ -290,6 +291,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   @objc func startHere() { current?.startHere() }
   @objc func returnToMark() { current?.returnToMark() }
   @objc func returnToCurrentLine() { current?.returnToCurrentLine() }
+  @objc func focusPlaybackControls() {
+    guard let controller = current, let button = controller.playToolbarButton else { return }
+    controller.recordInteraction()
+    controller.window?.makeKeyAndOrderFront(nil)
+    controller.window?.makeFirstResponder(button)
+  }
   @objc func focusPreview() {
     guard let owner = current else { return }
     owner.window?.deminiaturize(nil)

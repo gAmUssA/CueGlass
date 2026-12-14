@@ -320,6 +320,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   var panel: ControlPanelController?
   let readout = TakeReadout()
+  private var announcedTransition = OperatorTransition()
+  private var announcementQueued = false
   let splitController = NSSplitViewController()
   var inspectorPopover: NSPopover?
   var inspectorItem: NSSplitViewItem?
@@ -1085,6 +1087,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.voiceMessage = voiceMessage(for: coordinator.state)
     panel?.showMicrophoneStatus(state.voiceState.microphoneLabel != nil)
     if state.voiceState.microphoneLabel != nil { restoreChrome() }
+    scheduleTransitionAnnouncement()
   }
   private func voiceMessage(for state: VoiceFollowUIState) -> String {
     switch state {
@@ -1387,7 +1390,30 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     updateProgressTimer()
     updateFloatingOptions()
     tourStorage?.stopIfBlocked()
+    scheduleTransitionAnnouncement()
   }
+
+  private func scheduleTransitionAnnouncement() {
+    guard !controlsClosing, !announcementQueued, NSWorkspace.shared.isVoiceOverEnabled else {
+      return
+    }
+    // Coalesce prepare, play and voice callbacks that occur in one turn.
+    announcementQueued = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.announcementQueued = false
+      let next = OperatorTransition(
+        playback: self.session.state, action: self.session.transportAction,
+        voice: self.state.voiceState,
+        pendingRevision: self.session.pendingRevision, destination: self.state.liveDestination)
+      let text = next.announcement(after: self.announcedTransition)
+      self.announcedTransition = next
+      guard let text, !self.controlsClosing else { return }
+      let windows = [self.window, self.panel?.window, self.floating?.window, self.output?.window]
+      OperatorAnnouncement.post(text, in: windows.compactMap { $0 }.first { $0.isKeyWindow })
+    }
+  }
+
   private func refreshStatus() {
     state.status = session.message + (script.notice.isEmpty ? "" : " · " + script.notice)
     if let notice = PresentationFont.notice(state.style) { state.status += " · " + notice }
@@ -2483,42 +2509,45 @@ extension OperatorWindowController {
     setPersistentStatus(message)
   }
   func updateReadout() {
-    readout.elapsed = TakeReadout.stamp(session.elapsedSeconds)
-    readout.remaining =
-      state.measuringPreview || session.measuring
-      ? "—" : session.remainingSeconds.map { TakeReadout.stamp($0) } ?? "—"
-    readout.playing = session.state == .running
-    readout.active = session.state != .idle
-    readout.reversed = session.timeline.direction == .reverse
-    if session.measuring {
-      readout.status = "Measuring…"
+    let measuring = state.measuringPreview || session.measuring
+    var next = TakeReadout.Values()
+    next.elapsed = TakeReadout.seconds(session.elapsedSeconds)
+    if !measuring && !state.empty {
+      next.remaining = session.remainingSeconds.map { TakeReadout.seconds(ceil($0 - 0.000_001)) }
+    }
+    next.playing = session.state == .running
+    next.active = session.state != .idle
+    if measuring {
+      next.status = "Measuring…"
     } else {
       switch session.state {
-      case .countingDown: readout.status = "Starting · \(session.countdownDigit ?? 0)"
-      case .running: readout.status = "Playing"
-      case .idle: readout.status = state.empty ? "Empty" : "Ready"
+      case .countingDown: next.status = "Starting · \(session.countdownDigit ?? 0)"
+      case .running: next.status = "Playing"
+      case .idle: next.status = state.empty ? "Empty" : "Ready"
       case .paused:
         switch session.transportAction {
-        case .restart: readout.status = "End of script"
-        case .playForward: readout.status = "Start of script"
-        default: readout.status = "Paused"
+        case .restart: next.status = "End of script"
+        case .playForward: next.status = "Start of script"
+        default: next.status = "Paused"
         }
       }
     }
-    if readout.reversed { readout.status += " · Reverse" }
-    let lpm = session.state == .idle ? state.speed : session.effectiveLPM
-    readout.pace =
-      String(format: "%.0f lpm", lpm)
-      + (abs(lpm - session.preferredLPM) > 0.05 && session.state != .idle ? " (limited)" : "")
-    readout.wpm =
-      session.lines > 0 && session.state != .idle
-      ? String(format: "≈ %.0f wpm", lpm * Double(session.words) / Double(session.lines))
-      : "≈ — wpm"
-    if let end = session.timeline.upperBound, end > 0 {
-      readout.progress = min(1, max(0, session.timeline.anchorPosition / end))
-    } else {
-      readout.progress = 0
+    if session.timeline.direction == .reverse { next.status += " · Reverse" }
+    let pace = state.empty || measuring ? state.speed : session.effectiveLPM
+    next.effectivePace = pace
+    next.paceLimited =
+      !session.voiceSessionActive && !state.empty && !measuring
+      && abs(pace - session.preferredLPM) > 0.05
+    if session.lines > 0 && !session.voiceSessionActive && !measuring {
+      next.estimatedWPM = pace * Double(session.words) / Double(session.lines)
     }
+    if !measuring, let end = session.timeline.upperBound, end > 0 {
+      perform {
+        let position = try session.position(at: session.effectiveTime)
+        next.progress = min(1, max(0, position / end))
+      }
+    }
+    readout.update(next)
   }
   func updateProgressTimer() {
     let active = session.state == .running || session.state == .countingDown
@@ -2537,9 +2566,6 @@ extension OperatorWindowController {
   func progressTick() {
     updateReadout()
     updateEditorParagraph()
-    if let end = session.timeline.upperBound, end > 0 {
-      perform { readout.progress = try session.position(at: session.effectiveTime) / end }
-    }
     let point = NSEvent.mouseLocation
     let overApp = [window, output?.window, floating?.window, panel?.window].compactMap { $0 }
       .contains { $0.isVisible && $0.frame.contains(point) }

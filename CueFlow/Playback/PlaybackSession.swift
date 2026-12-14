@@ -324,7 +324,11 @@ enum TransportAction: String {
     timedElapsedBase = 0
     try timeline.setDirection(.forward, at: effectiveTime)
     try seek(0)
-    if duration == nil || timedDuration != nil { message = "Restarted — paused" }
+    if state == .idle {
+      notice = nil
+    } else if duration == nil || timedDuration != nil {
+      message = "Restarted — paused"
+    }
     onChange?()
   }
   func reverse() throws {

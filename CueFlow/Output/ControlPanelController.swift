@@ -39,11 +39,22 @@ import SwiftUI
     material.material = .hudWindow
     material.blendingMode = .behindWindow
     material.state = .active
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-      material.wantsLayer = true
-      material.layer?.backgroundColor =
-        NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1).cgColor
-    }
+    let shade = NSView()
+    shade.wantsLayer = true
+    shade.translatesAutoresizingMaskIntoConstraints = false
+    let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    shade.layer?.backgroundColor =
+      NSColor(
+        srgbRed: 0.08, green: 0.08, blue: 0.09,
+        alpha: opaque ? 1 : 0.72
+      ).cgColor
+    material.addSubview(shade)
+    NSLayoutConstraint.activate([
+      shade.leadingAnchor.constraint(equalTo: material.leadingAnchor),
+      shade.trailingAnchor.constraint(equalTo: material.trailingAnchor),
+      shade.topAnchor.constraint(equalTo: material.topAnchor),
+      shade.bottomAnchor.constraint(equalTo: material.bottomAnchor),
+    ])
     let stack = NSStackView()
     stack.orientation = .vertical
     stack.spacing = 8
@@ -56,6 +67,7 @@ import SwiftUI
         controller?.execute(command)
       }
       button.playbackCommand = command
+      button.contentTintColor = .white
       transportButtons.append(button)
       button.widthAnchor.constraint(equalToConstant: command == .toggle ? 36 : 26).isActive = true
       button.heightAnchor.constraint(equalToConstant: command == .toggle ? 36 : 24).isActive = true
@@ -97,6 +109,7 @@ import SwiftUI
   func showMicrophoneStatus(_ show: Bool) {
     guard let window, let microphoneRow, microphoneRow.isHidden == show else { return }
     microphoneRow.isHidden = !show
+    window.recalculateKeyViewLoop()
     window.setContentSize(CGSize(width: 600, height: show ? 146 : 116))
     if let screen = window.screen {
       window.setFrame(FrameClamp.clamp(window.frame, to: screen.visibleFrame), display: true)
@@ -104,6 +117,12 @@ import SwiftUI
   }
   func placeSafely() {
     guard let controller = operatorController, let window else { return }
+    // Key views of hosted controls only exist after the panel has a window and
+    // its row has been laid out. Start on the background for clicker shortcuts.
+    defer {
+      window.contentView?.layoutSubtreeIfNeeded()
+      window.recalculateKeyViewLoop()
+    }
     if let dockScreen = controller.cameraDock?.window?.screen {
       var frame = window.frame
       frame.origin = CGPoint(
@@ -129,10 +148,12 @@ import SwiftUI
 struct PanelTimer: View {
   @ObservedObject var readout: TakeReadout
   var body: some View {
-    VStack {
-      Text(readout.elapsed).monospacedDigit().font(.system(size: 15, weight: .semibold))
-      Text((readout.remaining == "—" ? "—" : "−" + readout.remaining) + " left").font(.caption2)
-    }.frame(minWidth: 76)
+    VStack(alignment: .leading, spacing: 2) {
+      ReadoutClock(
+        stamp: readout.elapsed, seconds: readout.values.elapsed, kind: .elapsed, inline: true)
+      ReadoutClock(
+        stamp: readout.remaining, seconds: readout.values.remaining, kind: .remaining, inline: true)
+    }.frame(minWidth: 120)
   }
 }
 struct PanelPace: View {
@@ -140,34 +161,30 @@ struct PanelPace: View {
   @ObservedObject var readout: TakeReadout
   weak var controller: OperatorWindowController?
   var body: some View {
-    HStack(spacing: 6) {
-      HStack(spacing: 6) {
-        ForEach([0, 1], id: \.self) { index in
-          let step = index == 0 ? -state.jumpStep : -state.fineStep
-          Button("\(Int(step))") { controller?.adjustSpeed(step) }.buttonStyle(.bordered)
-            .focusable(false).frame(minWidth: 30, minHeight: 26).monospacedDigit()
-        }
-        // The pace slider is the control the operator reaches for mid-take; give it the room.
-        Slider(
-          value: Binding(get: { state.speed }, set: { controller?.setSpeed($0) }),
-          in: 2...state.maximum
-        )
-        .controlSize(.large).frame(minWidth: 200, maxWidth: .infinity)
-        .accessibilityLabel("Reading pace")
-        .focusable(false)
-        ForEach([0, 1], id: \.self) { index in
-          let step = index == 0 ? state.fineStep : state.jumpStep
-          Button("+\(Int(step))") { controller?.adjustSpeed(step) }.buttonStyle(.bordered)
-            .focusable(false).frame(minWidth: 30, minHeight: 26).monospacedDigit()
-        }
-      }
-      // Pace reads inline at the end of the slider row (Quiet Studio ⑧).
-      HStack(alignment: .firstTextBaseline, spacing: 3) {
-        Text(readout.pace.replacingOccurrences(of: " lpm", with: ""))
-          .font(.system(size: 17, weight: .semibold))
-        Text("lpm" + (readout.wpm.contains("—") ? "" : " " + readout.wpm))
-          .font(.system(size: 11)).foregroundStyle(.secondary)
-      }.monospacedDigit().fixedSize()
+    HStack(spacing: 8) {
+      stepButton(-state.jumpStep)
+      stepButton(-state.fineStep)
+      Slider(
+        value: Binding(get: { state.speed }, set: { controller?.setSpeed($0) }),
+        in: 2...state.maximum
+      )
+      .controlSize(.large).frame(minWidth: 160, maxWidth: .infinity)
+      .accessibilityLabel("Reading pace in lines per minute")
+      .accessibilityValue("\(TakeReadout.lines(state.speed)) lines per minute")
+      stepButton(state.fineStep)
+      stepButton(state.jumpStep)
+      PaceReadout(readout: readout)
     }
+  }
+
+  private func stepButton(_ amount: Double) -> some View {
+    let label = TakeReadout.stepLabel(amount)
+    return Button((amount < 0 ? "−" : "+") + String(abs(Int(amount)))) {
+      controller?.adjustSpeed(amount)
+    }
+    .buttonStyle(.bordered)
+    .frame(minWidth: 32, minHeight: 26)
+    .monospacedDigit()
+    .accessibilityLabel(label).help(label)
   }
 }

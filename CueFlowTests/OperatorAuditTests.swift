@@ -770,3 +770,82 @@ extension OperatorAuditTests {
         .backgroundColor, at: middle.location, effectiveRange: nil) as? NSColor == .white)
   }
 }
+
+extension OperatorAuditTests {
+  @Test func progressAndRemainingUseTheSameTake() async throws {
+    let c = makeOperator(String(repeating: "One two three four five six seven eight\n", count: 10))
+    defer { c.close() }
+    await settle(c)
+    c.enableTimedScrolling(seconds: 60)
+    await settle(c)
+    #expect(c.session.timedDuration == 60)
+    #expect(c.readout.remaining == "1:00")
+    #expect(c.readout.pace.contains("lines/min"))
+    #expect(c.readout.values.estimatedWPM != nil)
+    let end = try #require(c.session.timeline.upperBound)
+    try c.session.seek(end / 2)
+    c.progressTick()
+    #expect(abs(c.readout.values.progress - 0.5) < 0.001)
+    c.updateReadout()
+    #expect(abs(c.readout.values.progress - 0.5) < 0.001)
+    c.stop()
+    c.restart()
+    #expect(c.session.state == .idle && c.readout.status == "Ready")
+    #expect(c.session.notice == nil)
+    #expect(TakeReadout.stamp(3_665) == "1:01:05")
+    #expect(TakeReadout.stamp(.infinity) == "0:00")
+    #expect(TakeReadout.spoken(30) != TakeReadout.spoken(nil))
+    #expect(TakeReadout.stepLabel(-10) == "Decrease speed by 10 lines per minute")
+    #expect(TakeReadout.stepLabel(1) == "Increase speed by 1 line per minute")
+  }
+
+  @Test func changesAnnounceOnceWithoutReadingEveryFrame() {
+    let ready = OperatorTransition()
+    let countdown = OperatorTransition(playback: .countingDown, action: .cancelCountdown)
+    let playing = OperatorTransition(playback: .running, action: .pause)
+    let paused = OperatorTransition(playback: .paused, action: .resume)
+    #expect(countdown.announcement(after: ready)?.contains("Cancel Countdown") == true)
+    #expect(countdown.announcement(after: countdown) == nil)
+    #expect(paused.announcement(after: countdown)?.contains("Countdown canceled") == true)
+    #expect(playing.announcement(after: countdown)?.contains("Playing") == true)
+    #expect(playing.announcement(after: playing) == nil)
+    #expect(paused.announcement(after: playing)?.contains("Resume") == true)
+    var listening = paused
+    listening.voice = .commandPaused
+    #expect(listening.announcement(after: paused)?.contains("Commands only") == true)
+    var suspended = paused
+    suspended.voice = .suspended("Manual")
+    #expect(suspended.announcement(after: listening)?.contains("Mic off") == true)
+    #expect(paused.announcement(after: suspended) == nil)
+    #expect(ready.announcement(after: paused)?.contains("Editing available") == true)
+  }
+
+  @Test func controlsPanelConnectsTheKeyboardLoopAfterLayout() async throws {
+    let c = makeOperator()
+    defer { c.close() }
+    let w = try #require(c.window)
+    w.makeKeyAndOrderFront(nil)
+    await settle(c)
+    c.showControls()
+    let panel = try #require(c.panel)
+    let window = try #require(panel.window)
+    window.makeKeyAndOrderFront(nil)
+    await settle(c)
+    #expect(panel.transportButtons.allSatisfy { !$0.refusesFirstResponder })
+    #expect(c.playToolbarButton?.refusesFirstResponder == false)
+    #expect(c.playToolbarButton?.accessibilityRole() == .button)
+    #expect(window.makeFirstResponder(window.contentView))
+    if NSApp.isFullKeyboardAccessEnabled {
+      var visited = Set<PlaybackCommand>()
+      for _ in 0..<18 {
+        window.selectNextKeyView(nil)
+        if let action = window.firstResponder as? ActionButton, let command = action.playbackCommand
+        {
+          visited.insert(command)
+        }
+      }
+      #expect(visited == Set(PlaybackCommand.transportButtons))
+      #expect(w.makeFirstResponder(c.playToolbarButton))
+    }
+  }
+}

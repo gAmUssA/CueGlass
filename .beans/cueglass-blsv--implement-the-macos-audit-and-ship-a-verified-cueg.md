@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T13:54:33Z
+updated_at: 2026-12-14T14:01:09Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -29,3 +29,5 @@ B17–20 and keyboard portions of B23/A04. Unified Present commands, removed dup
 B27. Imports use AppKit draft names and retain a visible Imported indicator until Save. Multiple files open in order and failures appear in the script pane with details. All 37 focused tests passed. The live drop check opened two matching basenames, reported a PDF, suggested Opening remarks 2.cueflow and kept both the running take and original file bytes intact after Save cancellation.
 
 B22 and A05. Use High-Contrast Text applies to derived prompt storage and restores authored colors and highlights without changing layout or file bytes. The editor now corrects invisible highlights in its drawing layer. Contrast includes highlighting, Camera Dock backing and actual floating opacity. After a drawing-only attempt failed to refresh visible fragments, verified immediate light and dark results in real app windows. 45 focused native and 144 core tests passed.
+
+B23, A01–02. Replaced the drawn progress track with a native indicator, grouped clocks with spoken units, labeled speed controls, kept effective limits distinct from estimates, and added transition-only announcements. Fixed the Controls keyboard loop after layout. The live AppKit probe traversed toolbar and panel controls and confirmed accessibility names and roles. 81 focused tests passed. Independent VoiceOver, Full Keyboard Access usage and clicker hardware still need human validation.

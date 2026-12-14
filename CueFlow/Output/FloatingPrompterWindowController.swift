@@ -915,11 +915,13 @@ struct FloatingGrip: View {
     controller.session.snapshot != nil || controller.script.hasReadableSource
   }
   var statusText: String {
+    if let microphone = state.voiceState.microphoneLabel { return microphone }
+    if state.action == .cancelStart { return "Preparing…" }
+    if state.action == .cancelCountdown { return "Starting…" }
     if controller.cameraDockCameraMayBeElsewhere {
       let status = controller.state.cameraDockReady ? "Ready" : state.running ? "Playing" : "Paused"
       return "\(status) · camera may be on another display"
     }
-    if let microphone = state.voiceState.microphoneLabel { return microphone }
     if controller.state.cameraDockReady {
       guard canPlay, let shortcut = CommandRouter.map.shortcuts(for: .toggle).first else {
         return "Ready"
