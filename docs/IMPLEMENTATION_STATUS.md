@@ -2,11 +2,15 @@
 
 ## 0.3.0 (7) · 14 December 2026
 
+TestFlight build 7 was uploaded from commit 157c8a5. App Store Connect reported VALID, Beta App Review APPROVED, and IN_BETA_TESTING for both internal and external testing. Build membership was confirmed separately for Internal, Friends and Public Beta. The [public invitation](https://testflight.apple.com/join/hR1cah3r) was enabled and the English testing notes matched the [committed instructions](../fastlane/testflight/what-to-test.txt).
+
 The [macOS audit follow-up](design/macos-ux-fixes.md) records the changes, native checks, preparation timings and remaining hardware observations. [ADR 0019](adr/0019-rehearsal-and-presentation-handoff.md) replaces the earlier automatic Camera Dock return. Stop Presenting keeps a paused local take. A separate Return command restores the named destination and play intent.
 
 The inspector uses an overlay below 1150 points and during Focus Mode. Resizing the operator leaves the measured text column intact. Settings applies shared pace steps and visibility preferences. Individual scripts retain their inspector tab. Control-Shift-Command-D opens Camera Dock by default.
 
 On the development Mac, 144 core tests and 229 native tests passed with Xcode 27.2. The universal ReleaseLocal build contained arm64 and x86_64. Strict Swift formatting and unsigned App Store configuration checks passed. The latter checks the [privacy manifest](../CueFlow/Resources/PrivacyInfo.xcprivacy) packaged in the app against the source. The declarations cover local preferences and elapsed time for voice events. See Apple’s [API reason codes](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) and [bundle placement](https://developer.apple.com/documentation/bundleresources/adding-a-privacy-manifest-to-your-app-or-third-party-sdk).
+
+Apple rejected the first package with 90255. A restrictive process file creation mask had made the embedded profile and signature resources owner-readable only. The corrected export used the normal 022 mask and restricted the log separately. Verification of the accepted package included the installer file modes, distribution signature, embedded profile, production iCloud container, app sandbox, privacy manifest, document types and matching debug symbols for both architectures. This was a TestFlight submission only.
 
 MVP `cueglass-aeqt` and the physical, accessibility, older-runtime and two-Mac checks remain open. Rows below that describe earlier builds are historical evidence. The product is CueGlass.app.
 

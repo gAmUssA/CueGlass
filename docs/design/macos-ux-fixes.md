@@ -6,11 +6,11 @@ The shortest rehearsal starts with a paste into an empty script. Find a phrase w
 
 ## Presenter trial
 
-Use a disposable script with two easily distinguished paragraphs and an unusual word near the end. For a first-use trial, give the participant the tasks without the instructions above. Record how long it takes to read the first correct line, any unwanted motion or exposure, the first missed control and what helped the reader recover.
+Use the [144-word ferry script](../../Fixtures/rehearsal.txt) or another disposable script. The pickup phrase in the ferry script is “silver compass” in the third paragraph. For a full timed read, return to the beginning and enter 60 seconds. For a first-use trial, give the participant the tasks without the instructions above. Record how long it takes to read the first correct line, any unwanted motion or exposure, the first missed control and what helped the reader recover.
 
 | Ask the presenter | Observe |
 | --- | --- |
-| “Paste this introduction, pick up at the unusual word and read that passage twice.” | Only the pasted words appear. Find, Start Here and Return to Rehearsal Mark preserve the pickup. Space types in the editor and controls the focused preview. |
+| “Paste this script, find ‘silver compass’ and read that passage twice.” | Only the pasted words appear. Find, Start Here and Return to Rehearsal Mark preserve the pickup. Space types in the editor and controls the focused preview. |
 | “Cancel the countdown, then finish this passage in a minute.” | The digit disappears immediately. An impossible time explains the range in seconds and leaves the script editable. A valid time shows the target, pace, remaining time and Turn Off with the inspector closed. |
 | “Make the words bigger and prepare a second script while the first runs.” | Focus Mode, window resizing and the inspector keep the same line on the guide. The second script can open, edit and save. Trying to play it identifies the active script and leaves a running take alone. |
 | “Check the mirror, change screens, cancel and bring the words back here.” | LEFT, RIGHT and the guide align on the glass. Cancel preserves output. Escape leaves a paused preview. Compare the same phrase before and after the switch. Save during calibration and reopen to verify the original text. |
@@ -43,6 +43,8 @@ With a 16∶9 script, a 1002-point window now showed a 628-point-wide preview, u
 
 A live app-window test opened two files with matching base names and reported a PDF separately. AppKit suggested **Opening remarks 2.cueflow** for the second draft. After a stall during back-to-back window creation, the drop handler was changed to give the display link an opportunity between opens. Four repeats kept the original take running through Save cancellation, with the same take identifier and unchanged source bytes. A genuine display stall still pauses playback.
 
+With the ferry script imported as an unsaved draft, a local app-window run advanced from the pickup and returned to exactly the same position, 1249.6 logical points. A 60-second read from the beginning ended at 60.03 seconds, measured by polling at roughly 30 ms intervals. No backward steps appeared in 1,881 position samples. The original file was byte-for-byte unchanged.
+
 ### Long scripts
 
 The table shows median elapsed milliseconds over three runs per case on one Apple silicon Mac. A local optimized ReleaseLocal harness inserted 100,000 synthetic words in an AppKit document. Play was measured from a settled local preview to the running state, before and after reusing an unchanged measured layout. The last column measures a separate step after insertion and includes the edit coalescing delay.
@@ -54,6 +56,17 @@ The table shows median elapsed milliseconds over three runs per case on one Appl
 | 100,000 | 240.5 | 3.7 | 475.5 |
 
 A new take still has its own immutable snapshot. A changed revision, style, source, viewport or unfinished layout prevents reuse. Pressing Play during a pending edit uses the newest words. A single dense paragraph can still cost about 105 ms for a one-letter edit on this Mac. Initial layout, opening other windows, frame delivery and real hardware require separate measurements.
+
+### Accelerated playback
+
+A separate optimized, offscreen ReleaseLocal run drove the display callback with one hour of synthetic host timestamps per row. Both scripts contained 100,000 words. The 30 lines/min run used 10 words per paragraph. The 95 lines/min run used 100. The callback time covers the session and viewport update. It excludes WindowServer presentation and the separately sampled progress timer.
+
+| Simulated rate | Lines/min | Updates | Median | 95th percentile | Maximum | Above 2 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 60 Hz | 30 | 216,000 | 0.005 ms | 0.458 ms | 10.824 ms | 102 |
+| 120 Hz | 95 | 432,000 | 0.006 ms | 0.588 ms | 26.238 ms | 117 |
+
+Both runs finished in the running state with the original snapshot, text, revision and edit status. No position reversed. The maximum difference from the expected host-time position was below 0.000001 points. After the first ten simulated minutes, sampled memory footprint stayed within 156–173 MiB across the two runs. The runs took about 30 and 66 seconds of wall time. The 120 Hz maximum exceeds a frame interval. Check for visible hitches, long callbacks and layout spikes on a real display with Instruments.
 
 ### Remaining acceptance work
 

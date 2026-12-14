@@ -37,7 +37,7 @@ GitHub does not publish CueGlass binaries. A local build is unsigned and not not
 
 The inspector holds text, guide, countdown, timing and mirroring controls. **CueGlass → Settings…** (⌘,) holds keyboard and clicker shortcuts, pace steps and control visibility. **Help → Welcome Tour** replays the introduction.
 
-Use a sample script when checking screen sharing. Camera Dock and the floating window may be visible in a recording.
+For a one-minute test, try the [144-word ferry script](Fixtures/rehearsal.txt). Find “silver compass” to practice a pickup. Use sample text when checking screen sharing. Camera Dock and the floating window may be visible in a recording.
 
 ## Requirements and limits
 
@@ -48,7 +48,7 @@ Use a sample script when checking screen sharing. Camera Dock and the floating w
 
 ## Feedback
 
-Beta feedback goes to [support@gamov.io](mailto:support@gamov.io), or open an [issue](https://github.com/gAmUssA/CueGlass/issues). See also the [privacy policy](https://gamov.io/cueglass/privacy/) and [support page](https://gamov.io/cueglass/support/).
+Send feedback through TestFlight, email [support@gamov.io](mailto:support@gamov.io) or open an [issue](https://github.com/gAmUssA/CueGlass/issues). Include your Mac model, macOS version, CueGlass build and the last action before the problem. Leave private script text out of screenshots. See also the [privacy policy](https://gamov.io/cueglass/privacy/) and [support page](https://gamov.io/cueglass/support/).
 
 ## For contributors
 

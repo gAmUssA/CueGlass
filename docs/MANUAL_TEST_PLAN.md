@@ -4,7 +4,7 @@ Record OS/build, Mac model, scale/refresh rates and synthetic fixture size. Do n
 
 ## TestFlight 0.3.0 (7)
 
-Start with the [presenter trial](design/macos-ux-fixes.md#presenter-trial). Use disposable scripts. Record each observation separately for each Mac, display and input device. Preserve the dated results below as historical observations.
+Start with the [presenter trial](design/macos-ux-fixes.md#presenter-trial). Use the [ferry script](../Fixtures/rehearsal.txt) for a repeatable pickup and one-minute read. Record each observation separately for each Mac, display and input device. Preserve the dated results below as historical observations.
 
 ## Local document and accessibility
 
@@ -20,7 +20,7 @@ At 1, 5, 40 and 300 pt/s, observe low-speed motion on 1× and 2× screens. Compa
 
 At a named word under the guide, change family/size/spacing/width/guide. Pass: same text remains within one line and playback stays paused. Source RTF must retain emphasis. Load a new revision while running: snapshot remains unchanged; Load Latest is disabled. Pause/resume alone must keep the take. Explicit Load Latest resets changed text and carries an identical-text anchor.
 
-Generate the 100,000-word fixture. Profile ReleaseLocal for 60 minutes with Instruments Time Profiler/Allocations/Core Animation. Record callback p50/p95/max, memory start/end, layout spikes and display rates. Pass: bounded steady-state work, no whole-document per-frame rebuild, no progressive memory growth or accumulating drift. Under-2-ms steady-state callbacks are a measurement goal, not a claim or universal guarantee.
+In the [accelerated check](design/macos-ux-fixes.md#accelerated-playback), one callback reached 26 ms at a simulated 120 Hz. Include a 120 Hz display if available and compare long callbacks with visible motion and layout events. Generate the 100,000-word fixture. Profile ReleaseLocal for 60 minutes with Instruments Time Profiler/Allocations/Core Animation. Record callback p50/p95/max, memory start/end, layout spikes and display rates. Pass: bounded steady-state work, no whole-document per-frame rebuild, no progressive memory growth or accumulating drift. Under-2-ms steady-state callbacks are a measurement goal, not a claim or universal guarantee.
 
 ## Output hardware and lifecycle
 
