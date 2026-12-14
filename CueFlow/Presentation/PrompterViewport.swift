@@ -16,14 +16,16 @@ import QuartzCore
   private let countdownBackdrop = NSView()
   private var visibleDigit: Int?
   private var measurementGeneration = 0
-  private var measuredText: String?
-  private var cachedMetrics: ScriptMetrics?
-  var metrics: ScriptMetrics {
-    if let cachedMetrics, measuredText == text.string { return cachedMetrics }
-    let next = ScriptMetrics(text.string)
-    measuredText = text.string
-    cachedMetrics = next
-    return next
+  private(set) var metrics = ScriptMetrics("")
+  private var displayed: ScriptSnapshot?
+  private var configuredSize = CGSize.zero
+  private var settledLayout: Layout?
+
+  struct Layout {
+    let end: Double
+    let paragraphs: [Double]
+    let words: Int
+    let lines: Int
   }
 
   private var fadesTopEdge = true
@@ -35,7 +37,7 @@ import QuartzCore
   var driver: DisplayLinkDriver?
   private(set) var currentPosition: Double = 0
   private(set) var topPadding: Double = 0
-  private var snapshotID: UUID?
+  private var snapshotID: UUID? { displayed?.id }
   private var style = ReadingStyle()
   private var promptInks: Set<PromptInk> = []
   private(set) var contrastInk: NSColor?
@@ -46,13 +48,12 @@ import QuartzCore
     case dock
   }
 
-  private var originalColors: NSAttributedString?
-
   /// Change only color attributes in this viewport's derived storage. TextKit
   /// caches visible fragments, so rendering attributes alone can leave the old
   /// colors onscreen until the next appearance change. No font or layout changes.
   private func applyContrastInk(_ ink: NSColor?) {
-    guard ink != contrastInk, let storage = text.textStorage, let originalColors,
+    guard ink != contrastInk, let storage = text.textStorage,
+      let originalColors = displayed?.attributed,
       storage.length == originalColors.length
     else { return }
     contrastInk = ink
@@ -187,7 +188,13 @@ import QuartzCore
   ) {
     measurementGeneration += 1
     layoutCount += 1
-    snapshotID = snapshot.id
+    // Canonically equivalent strings can have different UTF-16 paragraph offsets.
+    if displayed?.attributed.string.utf8.elementsEqual(snapshot.attributed.string.utf8) != true {
+      metrics = ScriptMetrics(snapshot.attributed.string)
+    }
+    displayed = snapshot
+    configuredSize = size
+    settledLayout = nil
     voiceLineTable = nil
     self.style = style
     self.fadesTopEdge = fadesTopEdge
@@ -202,7 +209,6 @@ import QuartzCore
     text.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
     text.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
     contrastInk = nil
-    originalColors = snapshot.attributed
     promptInks.removeAll(keepingCapacity: true)
     let built = PresentationBuilder.build(snapshot.attributed, style: style) { [self] ink in
       promptInks.insert(ink)
@@ -284,9 +290,26 @@ import QuartzCore
     measure { [weak self] _, _, _, _ in
       guard let self else { return }
       _ = self.captureAnchor()
-      self.measure(completion: completion)
+      self.measure { [weak self] end, paragraphs, words, lines in
+        self?.settledLayout = Layout(end: end, paragraphs: paragraphs, words: words, lines: lines)
+        completion(end, paragraphs, words, lines)
+      }
     }
   }
+  /// A local rehearsal and its take can share the exact TextKit layout. Rebind the
+  /// snapshot ID so that old reading anchors still expire on Play and Stop.
+  func reuseLocalLayout(for snapshot: ScriptSnapshot, style: ReadingStyle, size: CGSize) -> Layout?
+  {
+    guard let settledLayout, let prior = displayed, !centersText,
+      columnWidthFractionOverride == nil,
+      configuredSize == size, self.style == style, prior.documentID == snapshot.documentID,
+      prior.revision == snapshot.revision,
+      prior.attributed === snapshot.attributed || prior.attributed.isEqual(to: snapshot.attributed)
+    else { return nil }
+    displayed = snapshot
+    return settledLayout
+  }
+
   /// Bounded work per main-run-loop turn; never called by the display callback.
   func measure(completion: @escaping (Double, [Double], Int, Int) -> Void) {
     guard let manager = text.textLayoutManager, let content = manager.textContentManager else {

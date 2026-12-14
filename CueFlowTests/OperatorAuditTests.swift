@@ -966,3 +966,68 @@ extension OperatorAuditTests {
     #expect(c.session.snapshot?.id == id && !c.pendingResume && !c.pendingPlay)
   }
 }
+
+extension OperatorAuditTests {
+  @Test func settledPreviewCanStartAndStopWithoutChangingTheReadingLayout() async throws {
+    let text = String(repeating: "These are the words of the first draft.\n", count: 201)
+    let c = makeOperator(text)
+    defer { c.close() }
+    let viewport = c.authoritative
+    for _ in 0..<200 where c.state.measuringPreview { await settle(c) }
+    let bounds = try #require(c.session.timeline.upperBound)
+    let paragraphs = c.session.paragraphPositions
+    let count = viewport.layoutCount
+    c.scrub(delta: 142, momentum: false)
+    let initial = try #require(viewport.captureAnchor())
+    let position = viewport.currentPosition
+    #expect(position > 0)
+    c.toggle()
+    let take = try #require(c.session.snapshot)
+    #expect(c.session.state == .running && !c.session.measuring)
+    #expect(c.session.timeline.upperBound == bounds && c.session.paragraphPositions == paragraphs)
+    #expect(viewport.currentPosition == position && viewport.layoutCount == count)
+    #expect(viewport.captureAnchor()?.snapshotID == take.id && take.id != initial.snapshotID)
+    #expect(viewport.captureAnchor()?.utf16Offset == initial.utf16Offset)
+    #expect(viewport.restore(initial) == nil && viewport.voiceLineTable != nil)
+    c.stop()
+    #expect(viewport.layoutCount == count && viewport.currentPosition == 0)
+    #expect(viewport.captureAnchor()?.snapshotID != take.id)
+    #expect(c.session.words == 201 * 8 && !c.state.measuringPreview)
+    c.script.replaceSource(NSAttributedString(string: "New opening.\n" + text))
+    c.toggle()
+    await settle(c)
+    #expect(viewport.layoutCount > count)
+    #expect(viewport.text.string.hasPrefix("New opening.") && c.session.words == 201 * 8 + 2)
+  }
+
+  @Test func editsWithEquivalentUnicodeStillMoveParagraphOffsets() {
+    let c = makeOperator("Café\nRead here.")
+    defer { c.close() }
+    let v = c.authoritative
+    #expect(v.metrics.paragraphStarts == [0, 5])
+    c.script.replaceSource(NSAttributedString(string: "Cafe\u{301}\nRead here."))
+    c.render()
+    #expect(v.metrics.paragraphStarts == [0, 6])
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func playingDuringALongEditUsesTheLatestWords() async throws {
+    let c = makeOperator()
+    defer { c.close() }
+    let latest = String(repeating: "Read the latest revision here.\n", count: 1800)
+    c.editor.selectAll(nil)
+    c.editor.insertText(latest, replacementRange: c.editor.selectedRange())
+    c.editor.insertText("Finish.", replacementRange: c.editor.selectedRange())
+    #expect(c.state.measuringPreview)
+    c.toggle()
+    let id = try #require(c.session.snapshot?.id)
+    let count = c.authoritative.layoutCount
+    await settle(c)
+    #expect(c.session.snapshot?.attributed.string == latest + "Finish.")
+    #expect(c.session.state == .running && c.session.words == 9001)
+    #expect(c.authoritative.text.string == latest + "Finish.")
+    #expect(!c.state.measuringPreview && !c.session.measuring)
+    #expect(c.session.snapshot?.id == id && c.authoritative.layoutCount == count)
+  }
+}

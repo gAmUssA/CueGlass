@@ -180,7 +180,13 @@ private enum CameraDockReturnSurface {
     textLayoutManager?.renderingAttributesValidator = { [weak self] manager, fragment in
       self?.applyEditorColors(manager, in: fragment.rangeInElement)
     }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(updateParagraphIndex(_:)),
+      name: NSTextStorage.didProcessEditingNotification, object: textStorage)
     refreshAppearanceRendering()
+  }
+  @objc private func updateParagraphIndex(_ notification: Notification) {
+    if textStorage?.editedMask.contains(.editedCharacters) == true { paragraphStarts = nil }
   }
   private func applyEditorColors(_ manager: NSTextLayoutManager, in range: NSTextRange) {
     guard let content = manager.textContentManager, let storage = textStorage else { return }
@@ -231,8 +237,7 @@ private enum CameraDockReturnSurface {
   }()
   var showsTake = false { didSet { decoration.needsDisplay = true } }
   var currentTakeOffset: Int? { didSet { decoration.needsDisplay = true } }
-  private var paragraphStarts: [Int] = []
-  private var indexedText = ""
+  private var paragraphStarts: [Int]?
   override func layout() {
     super.layout()
     let inset = CGSize(width: max(32, (bounds.width - 680) / 2), height: 24)
@@ -251,11 +256,10 @@ private enum CameraDockReturnSurface {
         ])
       return
     }
-    if indexedText != string {
-      indexedText = string
-      paragraphStarts = ParagraphIndex.starts(in: string)
-    }
-    guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
+    if paragraphStarts == nil { paragraphStarts = ParagraphIndex.starts(in: string) }
+    guard let paragraphStarts, let manager = textLayoutManager,
+      let content = manager.textContentManager
+    else { return }
     let start =
       manager.textViewportLayoutController.viewportRange?.location ?? content.documentRange.location
     manager.enumerateTextLayoutFragments(from: start, options: []) { fragment in
@@ -264,12 +268,12 @@ private enum CameraDockReturnSurface {
       if frame.minY > rect.maxY { return false }
       let offset = content.offset(
         from: content.documentRange.location, to: fragment.rangeInElement.location)
-      guard let number = self.paragraphStarts.firstIndex(of: offset), frame.intersects(rect) else {
+      guard let number = paragraphStarts.firstIndex(of: offset), frame.intersects(rect) else {
         return true
       }
       let next =
-        number + 1 < self.paragraphStarts.count
-        ? self.paragraphStarts[number + 1] : self.string.utf16.count
+        number + 1 < paragraphStarts.count
+        ? paragraphStarts[number + 1] : self.string.utf16.count
       let current =
         self.showsTake && self.currentTakeOffset.map { $0 >= offset && $0 < next } == true
       frame.origin.x = 28
@@ -414,7 +418,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   private var pendingVoiceRequest: PendingVoiceRequest?
   private var sample: ScriptSnapshot?
-  private var idleUpdateQueued = false
   private var rehearsalMark: Int?
   private var previewStartOffset: Int?
   private var controlsClosing = false
@@ -825,7 +828,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     PresentationCoordinator.shared.release(self)
     state.style = script.model.readingStyle
     session.style = state.style
-    render()
+    render(reusingLocalLayout: true)
     refresh()
     if returningToEditor, !controlsClosing {
       if isFocusMode { toggleFocusMode() }
@@ -1028,7 +1031,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         previewStartOffset = nil
         state.measuringPreview = false
-        render()
+        render(reusingLocalLayout: true)
         focusPreview()
       }
     } catch {
@@ -1163,7 +1166,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     preview.layer?.backgroundColor = color.cgColor
     output?.window?.backgroundColor = color
   }
-  func render() {
+  func render(reusingLocalLayout: Bool = false) {
     guard !controlsClosing else { return }
     renderGeneration += 1
     let generation = renderGeneration
@@ -1184,6 +1187,21 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       sample = snapshot
     }
     let style = session.state == .idle ? state.style : session.style
+    if reusingLocalLayout, output == nil, floating == nil,
+      let layout = preview.reflection.viewport.reuseLocalLayout(
+        for: snapshot, style: style, size: session.logicalSize)
+    {
+      pendingAnchor = nil
+      state.measuringPreview = false
+      if session.state == .idle { session.preferredLPM = script.model.preferredSpeedLinesPerMinute }
+      perform {
+        try session.updateLayout(
+          end: layout.end, paragraphs: layout.paragraphs, wordCount: layout.words,
+          lineCount: layout.lines, position: authoritative.currentPosition)
+        applyCurrentPosition()
+      }
+      return
+    }
     if let cameraDock {
       if let size = cameraDock.updateCameraDockPresentation(style: style) {
         session.logicalSize = size
@@ -1949,14 +1967,21 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       session.clearPreviewNotice()
     }
     editor.decoration.needsDisplay = true
-    guard !idleUpdateQueued else { return }
-    idleUpdateQueued = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.idleUpdateQueued = false
-      guard self.session.state == .idle, self.sample?.revision != self.script.revision else {
-        return
-      }
+    session.clearPreview()
+    // The editor and document are already current. Let a burst of typing settle
+    // before preparing a long prompt. Play and Start Here use the latest source
+    // immediately, even if the delayed preview hasn't run yet.
+    let revision = script.revision
+    let longScript = script.source.length >= 50_000
+    if longScript {
+      state.measuringPreview = !state.empty
+      updateReadout()
+    }
+    let delay = longScript ? 0.16 : 0
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, !self.controlsClosing, self.session.state == .idle,
+        self.script.revision == revision, self.sample?.revision != revision
+      else { return }
       self.render()
       self.refresh()
     }
