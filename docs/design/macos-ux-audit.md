@@ -1,5 +1,7 @@
 # CueGlass macOS experience audit
 
+[Build 7 fixes and presenter trial](macos-ux-fixes.md) · The findings and source line references below describe the build 6 baseline.
+
 **14 December 2026 · CueGlass 0.3.0 (6) · DebugLocal · `1e3f810` · cueglass-noxv**
 
 A presenter needs to trust three things at a glance. **These are my words. This is where they will appear. I can stop them immediately.** All three broke in the reviewed build. The most consequential failure happened in a familiar Mac command. Undo Typing during a locked take left the new words on screen, cleared the document’s unsaved flags and left the file without those words.

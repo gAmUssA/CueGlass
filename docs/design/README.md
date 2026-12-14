@@ -1,6 +1,6 @@
 # Quiet Studio — native design research and implementation
 
-The [December 2026 macOS experience audit](macos-ux-audit.md) documents observed behavior, prioritized fixes and retest scenarios for the operator window and presentation surfaces.
+The [December 2026 macOS experience audit](macos-ux-audit.md) documents observed behavior, prioritized fixes and retest scenarios for the operator window and presentation surfaces. The [build 7 follow-up](macos-ux-fixes.md) maps those findings to changes and includes a short presenter trial.
 
 [Concept board](quiet-studio-concept.svg) is a **proposed design, not a screenshot or user-tested interface**. It persists the owner-requested design consultation, with the later opacity qualification corrected. Final geometry and behavior take precedence over illustrative captions: a 420×124 Controls panel includes all fine/jump controls, actual whole-window alpha ranges 30–100%, and text-panel alpha is separate. The visible app is CueGlass; `.cueflow` remains the document contract.
 

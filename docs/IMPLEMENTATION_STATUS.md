@@ -1,8 +1,14 @@
 # Implementation status
 
-Owner-expanded R01–R16 and Quiet Studio implementation are delivered for developer verification. MVP `cueglass-aeqt` stays in-progress with every independent acceptance item open. No PR, merge or release is created by this implementation round. Original owner specs were merged from main without rewriting them.
+## 0.3.0 (7) · 14 December 2026
 
-Builds from this change produce `CueGlass.app`. Dated rows below that still name `CueFlow.app` are historical build records.
+The [macOS audit follow-up](design/macos-ux-fixes.md) records the changes, native checks, preparation timings and remaining hardware observations. [ADR 0019](adr/0019-rehearsal-and-presentation-handoff.md) replaces the earlier automatic Camera Dock return. Stop Presenting keeps a paused local take. A separate Return command restores the named destination and play intent.
+
+The inspector uses an overlay below 1150 points and during Focus Mode. Resizing the operator leaves the measured text column intact. Settings applies shared pace steps and visibility preferences. Individual scripts retain their inspector tab. Control-Shift-Command-D opens Camera Dock by default.
+
+On the development Mac, 144 core tests and 229 native tests passed with Xcode 27.2. The universal ReleaseLocal build contained arm64 and x86_64. Strict Swift formatting and unsigned App Store configuration checks passed. The latter checks the [privacy manifest](../CueFlow/Resources/PrivacyInfo.xcprivacy) packaged in the app against the source. The declarations cover local preferences and elapsed time for voice events. See Apple’s [API reason codes](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) and [bundle placement](https://developer.apple.com/documentation/bundleresources/adding-a-privacy-manifest-to-your-app-or-third-party-sdk).
+
+MVP `cueglass-aeqt` and the physical, accessibility, older-runtime and two-Mac checks remain open. Rows below that describe earlier builds are historical evidence. The product is CueGlass.app.
 
 | Requirement | Implementation | Developer evidence / remaining boundary |
 |---|---|---|
@@ -22,7 +28,7 @@ Builds from this change produce `CueGlass.app`. Dated rows below that still name
 | R14 commands | Default aliases, remapping/conflicts/reserved validation, local versioned persistence, native responder routing | Core guards/roundtrip and native editor/panel tests; physical peripherals/manual focus routes pending |
 | R15 timing | Direction-aware remaining, playing-only elapsed, cancellable mirrored countdown, timed solve/re-solve and bound hold | Deterministic 300-second finish/reverse/restart/cancel; actual countdown visuals manual |
 | R16 aids | Guide line/triangles/opacity, gradient fade, side margins, text-panel alpha and hide/restore chrome | Static-aid versus margin relayout tests; contrast and accessibility/real backdrops manual |
-| Camera Dock | Opt-in staged shared-session surface; shared live/preview geometry map; paused Ready commit; nonmodal first-use and persistent capture disclosures; attached and detached styles; per-display preferences; app-local menu and command routing | Deterministic geometry/map, preference, panel, and surface tests; M1–M12 physical/runtime and M13–M14 owner checks remain pending |
+| Camera Dock | Opt-in staged shared-session surface; shared live/preview geometry map; paused Ready commit; first-use confirmation and persistent capture disclosure; attached and detached styles; per-display preferences; app-local menu and command routing | Deterministic geometry/map, preference, panel, and surface tests; M1–M12 physical/runtime and M13–M14 owner checks remain pending |
 | First-run tour | Four non-modal coachmarks anchored to the script, pace, Play, and Present. Auto-starts once when `firstRunTourCompleted` is unset. Replay from Help ▸ Welcome Tour | Native focus, document-isolation, menu, and anchor tests. Manual tour T1–T7 in the manual plan remain pending |
 
 ## Camera Dock implementation (2026-10-16)

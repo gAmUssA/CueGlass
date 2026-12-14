@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 0.3.0 (7) TestFlight
+
+- Start with an empty document or a sample. Keep imported draft names, open every dropped script and see which files failed.
+- Find a passage with ⌘F, rehearse from the insertion point and return to a temporary mark. Read an estimate before pressing Play. Reuse the measured preview for unchanged local takes.
+- Protect unsaved edits during playback. Keep calibration out of the document, scope font choices to their window and keep a running take controllable when another script changes.
+- Keep the guide stable in Focus Mode and narrow windows. Improve text contrast, clock labels, keyboard access and microphone status. Show the active timed target and let the reader cancel a countdown or turn off timing.
+- Use one Present menu. Cancel a display change without losing output. Stop Presenting returns to a paused preview. Camera Dock offers a separate, named return and explains screen sharing before first use.
+- Edit individual shortcuts in Settings. The default Camera Dock shortcut is now ⌃⇧⌘D. Escape remains available to exit. Click-through affects only a playing Floating Window.
+- Include a privacy manifest for preferences and voice timing. Show the copyright attribution from LICENSE in About.
+
+### Earlier changes
+
 - Open the editor window in the center of the screen instead of near the lower-left corner.
 - `fastlane mac beta` sets the TestFlight What to Test text from `fastlane/testflight/what-to-test.txt` and refuses text written for an earlier build.
 - Raise the build number from 5 to 6 (version stays 0.3.0) to ship the Dark appearance and Follow Voice fixes to TestFlight.

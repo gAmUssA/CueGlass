@@ -20,6 +20,7 @@
 		64D8D937E071E2C01F23BA0E /* VoiceFollowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B7BE34C8F440128BA885EF5 /* VoiceFollowTests.swift */; };
 		6E9A1C62F67BB529A3EF8856 /* IntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3798F2E904FA73605AD7462F /* IntegrationTests.swift */; };
 		737FACBBE59D12FA285541DF /* DocumentStorageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914D5D46411C3661C5DB6015 /* DocumentStorageService.swift */; };
+		7868CB28C5181F6E64A0B2DE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B004B9338247131A35381462 /* PrivacyInfo.xcprivacy */; };
 		786CA3F6199B63A602380BCE /* AudioInputDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBB1DD0606F54EDCC3F9CDF1 /* AudioInputDevices.swift */; };
 		7A8073DFC3464CCFAFA156F9 /* PresentationFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E59D28065A1EC8A518D087C /* PresentationFont.swift */; };
 		7B2245D008D74336183F9747 /* OperatorSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8731E2C657C9FB85319FF7DD /* OperatorSettings.swift */; };
@@ -75,6 +76,7 @@
 		A5097F3D3F2B52D4BBB308AA /* VoiceCaptureRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCaptureRouterTests.swift; sourceTree = "<group>"; };
 		A8EB5B56A2B619627027FFC1 /* CueFlowCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CueFlowCore; path = Packages/CueFlowCore; sourceTree = SOURCE_ROOT; };
 		AA1B7911264ADD238A803806 /* ScriptDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptDocument.swift; sourceTree = "<group>"; };
+		B004B9338247131A35381462 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B1B1BC3436071975ED9BDE83 /* ScriptImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptImporter.swift; sourceTree = "<group>"; };
 		C27F804C248326C3E21AB38F /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		CEFCD1AEE105355944D163EC /* VoiceCaptureRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCaptureRouter.swift; sourceTree = "<group>"; };
@@ -174,6 +176,15 @@
 			path = Application;
 			sourceTree = "<group>";
 		};
+		52532396814B324036EAEC27 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B004B9338247131A35381462 /* PrivacyInfo.xcprivacy */,
+			);
+			name = Resources;
+			path = CueFlow/Resources;
+			sourceTree = "<group>";
+		};
 		5517FD3E17E593D5190CB8F2 /* CueFlow */ = {
 			isa = PBXGroup;
 			children = (
@@ -243,6 +254,7 @@
 				5517FD3E17E593D5190CB8F2 /* CueFlow */,
 				3A2EAA33A9496AA821AE6691 /* CueFlowTests */,
 				C40994B1A6662F5AD39074F9 /* Packages */,
+				52532396814B324036EAEC27 /* Resources */,
 				118CA4BB5FC3623A76C5231E /* Products */,
 			);
 			sourceTree = "<group>";
@@ -354,6 +366,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7D7E3B5BF8971BFE5BC0CFB9 /* CueGlass.icon in Resources */,
+				7868CB28C5181F6E64A0B2DE /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -495,7 +508,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -615,7 +628,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -677,7 +690,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -774,7 +787,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -857,7 +870,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

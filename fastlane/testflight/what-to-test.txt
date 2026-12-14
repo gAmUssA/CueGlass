@@ -1,8 +1,15 @@
-build: 6
-What's new since build 5
-- Dark appearance: the right-hand inspector is now readable when the app starts in Dark mode.
-- Follow Voice: fixed a case where scrolling stopped one word short when you started re-reading a passage.
+build: 7
+CueGlass 0.3.0 (7)
 
-Please check
-- Launch with macOS in Dark mode and look through the Text, Playback and Present tabs. Switch between Light and Dark while the app is open.
-- With Follow Voice on, read a paragraph, then go back and read it again. Tell us if the scroll stalls or jumps ahead.
+Rehearsal now starts with a blank script. You can try a sample, find a phrase, start from that line and enlarge the preview in Focus Mode. There are also changes to document safety, keyboard controls, timing, contrast and presentation.
+
+Please use a short, non-confidential script. Camera Dock and the floating prompt may appear in a screen share or recording.
+
+• Paste a script or drag two TXT or RTF files onto the editor. Check the names and first lines. Try Find (⌘F), click Start Here, then Play. Does it start on the line you expect?
+• Pause and resume with Space or your clicker. Cancel a countdown, resize the window and try Focus Mode. Does the same line stay on the guide? Stop Take and try Undo and Redo.
+• In Playback, try a time that is too short and then a suggested time. Check the pace and remaining time. Try a long script too.
+• With a second display or teleprompter glass, check alignment and mirroring. Cancel a display change. Try Floating Window and Camera Dock. Escape should return to a paused preview. Use the named Return command to go back to the previous destination.
+• On macOS 26 or later, try Follow Voice if available. Say “CueGlass, pause” and check the microphone indicator. Stop Follow Voice and check the Mac’s microphone indicator again.
+• Try Light and Dark appearance, a narrow window, high-contrast text, VoiceOver or keyboard-only navigation.
+
+Please send feedback through TestFlight with your Mac model, macOS version, display or clicker used, and the last action before anything unexpected happened. Please leave private script text out of screenshots.

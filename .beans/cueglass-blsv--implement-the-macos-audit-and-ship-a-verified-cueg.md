@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T15:08:08Z
+updated_at: 2026-12-14T15:09:52Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -16,7 +16,7 @@ User requested all findings in cueglass-noxv and a TestFlight build for hardware
 - [x] Implement and verify B14–B21, ownership, shortcuts and presentation.
 - [x] Implement and verify B22–B27 and A01–A06, readability, focus, import and layout.
 - [x] Validate workflow improvements, long-script preparation and regression matrix.
-- [ ] Record ADR changes, user docs, version, What to Test and hardware test guidance.
+- [x] Record ADR changes, user docs, version, What to Test and hardware test guidance.
 - [ ] Run release checks and review the shipped source.
 - [ ] Upload mac beta, verify processing, notes and testing availability.
 
@@ -39,3 +39,5 @@ A03 and A06. The floating panel now uses a native close button, a compact percen
 Measured an optimized arm64 ReleaseLocal host with testability enabled. With a settled 100,000-word preview the three-run median for Play fell from 480.5 to 2.4 ms for short paragraphs and from 240.5 to 3.7 ms for one paragraph. Reuse requires the same source revision, attributed contents, style and logical size and a finished local measurement. First layout and dense edits remain slower. Added exact Unicode offset and fast Play coverage. 227 native tests passed.
 
 Final operator run. Kept the timed target and Turn Off visible outside the inspector, suggested achievable seconds, avoided duplicate revision messages, and added a line estimate to calibration. Interleaved display updates with multi-file drops after reproducing a stall. Four follow-up app runs kept the same take playing through import and Save cancellation. Autosave during calibration preserved the file bytes. Full suite passed 229 native and 144 core tests. Checked light and dark appearance and guide position with synthetic scripts.
+
+Prepared version 0.3.0 build 7 and its TestFlight notes, changelog, manual presenter trial, audit crosswalk and ADR 0019. Added the app privacy manifest and a packaging check for its declarations. Confirmed the build 6 TestFlight groups and enabled public link from App Store Connect.
