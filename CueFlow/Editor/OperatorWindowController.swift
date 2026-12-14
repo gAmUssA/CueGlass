@@ -33,6 +33,9 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var secondaryControlsHidden = false
   var onShowControls: (() -> Void)?
   @Published var floatingOpacity = 0.85
+  var floatingPercent: String {
+    floatingOpacity.formatted(.percent.precision(.fractionLength(0)))
+  }
   @Published var clickThrough = false
   @Published var overFullScreen = true
   @Published var contrastWarning = ""
@@ -110,7 +113,7 @@ private enum CameraDockReturnSurface {
       if candidate is NSText || candidate is NSControl
         || candidate is NSHostingView<OperatorControls> || candidate is NSHostingView<StageFooter>
         || candidate is NSHostingView<PanelPace> || candidate is NSHostingView<ScriptTools>
-        || candidate is NSHostingView<MicrophoneStrip>
+        || candidate is NSHostingView<MicrophoneStrip> || candidate is NSHostingView<FloatingGrip>
       {
         return false
       }
@@ -1478,6 +1481,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     } else {
       floating?.reflection.horizontal = state.horizontal
       floating?.reflection.vertical = state.vertical
+      floating?.root?.needsLayout = true
     }
     output?.reflection.horizontal = state.horizontal
     output?.reflection.vertical = state.vertical
@@ -2346,7 +2350,7 @@ extension OperatorWindowController {
     }
   }
   func updateFloatingOptions() {
-    floating?.root?.grip.alphaValue = session.state == .running ? 0 : 1
+    floating?.root?.updateFloatingGrip()
     if cameraDock == nil {
       floating?.window?.backgroundColor = NSColor.black.withAlphaComponent(
         state.clickThrough && session.state == .running ? 0 : 0.02)

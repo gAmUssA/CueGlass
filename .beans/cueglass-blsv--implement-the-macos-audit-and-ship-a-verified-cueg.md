@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T14:37:46Z
+updated_at: 2026-12-14T14:48:38Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -14,7 +14,7 @@ User requested all findings in cueglass-noxv and a TestFlight build for hardware
 - [x] Fix and verify B01–B06 with the six linked bug records.
 - [x] Implement and verify B07–B13, rehearsal, timing and countdown.
 - [x] Implement and verify B14–B21, ownership, shortcuts and presentation.
-- [ ] Implement and verify B22–B27 and A01–A06, readability, focus, import and layout.
+- [x] Implement and verify B22–B27 and A01–A06, readability, focus, import and layout.
 - [ ] Validate workflow improvements, long-script preparation and regression matrix.
 - [ ] Record ADR changes, user docs, version, What to Test and hardware test guidance.
 - [ ] Run release checks and review the shipped source.
@@ -33,3 +33,5 @@ B22 and A05. Use High-Contrast Text applies to derived prompt storage and restor
 B23, A01–02. Replaced the drawn progress track with a native indicator, grouped clocks with spoken units, labeled speed controls, kept effective limits distinct from estimates, and added transition-only announcements. Fixed the Controls keyboard loop after layout. The live AppKit probe traversed toolbar and panel controls and confirmed accessibility names and roles. 81 focused tests passed. Independent VoiceOver, Full Keyboard Access usage and clicker hardware still need human validation.
 
 B24. Added Focus Mode with a direct Stop Take button, compact inspector and a shorter preview caption. At 1002 points the preview is now 628 points wide. A resize test uncovered a 16-point change under the guide caused by TextKit adopting the scaled clip width. Fixing the logical column preserved the exact source offset and fraction at all tested sizes. Verified in six focused native tests and a separate app-window run including the 980 × 640 layout.
+
+A03 and A06. The floating panel now uses a native close button, a compact percentage slider and the real transport verb. Controls avoid the guide on 320 × 180 and reflected windows. Countdown digits have a dark backing, and About uses the LICENSE attribution. Five focused native tests passed. Disabling app restoration in the probe removed a blocking alert and confirmed the default native red button, mouse events, accessibility press and Escape all pause and return to local preview. Rechecked both floating click-through states and Camera Dock.

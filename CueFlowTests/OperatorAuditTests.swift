@@ -284,10 +284,13 @@ extension OperatorAuditTests {
     c.state.countdown = 5
     c.toggle()
     c.authoritative.showCountdown(c.session.countdownDigit)
-    #expect(!c.authoritative.countdown.isHidden)
+    let digit = c.authoritative.countdown
+    let backdrop = try #require(digit.superview)
+    #expect(!digit.isHidden && !backdrop.isHidden && backdrop.bounds.contains(digit.frame))
+    #expect((backdrop.layer?.backgroundColor?.alpha ?? 0) > 0.9)
     #expect(c.playToolbarButton?.accessibilityLabel() == "Cancel Countdown")
     c.toggle()
-    #expect(c.authoritative.countdown.isHidden)
+    #expect(c.authoritative.countdown.isHidden && backdrop.isHidden)
     c.stop()
     #expect(c.authoritative.countdown.isHidden)
   }
@@ -917,5 +920,49 @@ extension OperatorAuditTests {
       screen: name, size: CGSize(width: 1920, height: 1080), mirrored: true)
     #expect(caption.hasPrefix("Preview · Mirrored · " + name))
     #expect(caption.hasSuffix("1920 × 1080"))
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func floatingControlsAvoidTitleAndReadingLineAtMinimumSize() async throws {
+    let c = makeOperator(String(repeating: "Good morning. Today we start here.\n", count: 75))
+    defer { c.close() }
+    c.state.clickThrough = false
+    c.showFloating()
+    let root = try #require(c.floating?.root)
+    let panel = try #require(c.floating?.window)
+    c.authoritative.driver = nil
+    await settle(c)
+    let close = try #require(panel.standardWindowButton(.closeButton))
+    #expect(close.isEnabled && !close.isHidden)
+    #expect(panel.isMovableByWindowBackground)
+    #expect(c.state.action == .play)
+    let hostingView = try #require(root.grip.subviews.first)
+    #expect(!OperatorWindow.acceptsTransport(hostingView))
+    for size in [CGSize(width: 320, height: 180), CGSize(width: 960, height: 420)] {
+      panel.setFrame(CGRect(origin: panel.frame.origin, size: size), display: false)
+      c.floatingResized()
+      await settle(c)
+      for reflected in [false, true] {
+        c.state.vertical = reflected
+        c.reflect()
+        root.layoutSubtreeIfNeeded()
+        let grip = root.grip.frame
+        let guide = c.state.style.readingGuideFraction
+        let y = root.bounds.height * (reflected ? guide : 1 - guide)
+        #expect(root.bounds.contains(grip))
+        #expect(grip.width <= 400 && grip.maxY <= panel.contentLayoutRect.maxY)
+        #expect(reflected ? y > grip.maxY : y < grip.minY)
+        #expect(root.grip.alphaValue == 1)
+      }
+    }
+    c.toggle()
+    await settle(c)
+    #expect(c.state.action == .pause)
+    let id = c.session.snapshot?.id
+    close.performClick(nil)
+    await settle(c)
+    #expect(c.floating == nil && c.session.state == .paused)
+    #expect(c.session.snapshot?.id == id && !c.pendingResume && !c.pendingPlay)
   }
 }

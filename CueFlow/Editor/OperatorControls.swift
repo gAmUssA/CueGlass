@@ -2,6 +2,23 @@ import AppKit
 import CueFlowCore
 import SwiftUI
 
+struct FloatingOpacitySlider: View {
+  @ObservedObject var state: OperatorState
+  weak var controller: OperatorWindowController?
+  var body: some View {
+    Slider(
+      value: Binding(
+        get: { state.floatingOpacity },
+        set: { value in
+          state.floatingOpacity = value
+          controller?.updateFloatingOptions()
+          OperatorPreferences.store(value, key: "floatingOpacity")
+        }), in: 0.3...1
+    )
+    .accessibilityLabel("Floating window opacity").accessibilityValue(state.floatingPercent)
+  }
+}
+
 struct OperatorControls: View {
   // The tab enum reads these outside the main actor. Stored titles on this
   // view would be main-actor isolated and fail the warnings-as-errors build.
@@ -458,12 +475,8 @@ struct OperatorControls: View {
     .onDisappear { controller?.setCameraDockPlacementPreviewExpanded(false) }
     Section {
       VStack(alignment: .leading, spacing: 4) {
-        let percent = state.floatingOpacity.formatted(.percent.precision(.fractionLength(0)))
-        LabeledContent("Window opacity", value: percent)
-        Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
-          controller?.updateFloatingOptions()
-          OperatorPreferences.store(state.floatingOpacity, key: "floatingOpacity")
-        }.accessibilityLabel("Floating window opacity").accessibilityValue(percent)
+        LabeledContent("Window opacity", value: state.floatingPercent)
+        FloatingOpacitySlider(state: state, controller: controller)
       }
       Toggle("Over full-screen apps", isOn: $state.overFullScreen).onChange(
         of: state.overFullScreen

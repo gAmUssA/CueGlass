@@ -13,6 +13,8 @@ import QuartzCore
   let guide = ReadingGuideView()
   let panelBackground = NSView()
   let countdown = NSTextField(labelWithString: "")
+  private let countdownBackdrop = NSView()
+  private var visibleDigit: Int?
   private var measurementGeneration = 0
   private var measuredText: String?
   private var cachedMetrics: ScriptMetrics?
@@ -158,7 +160,13 @@ import QuartzCore
     countdown.font = .monospacedDigitSystemFont(ofSize: 96, weight: .semibold)
     countdown.textColor = .white
     countdown.isHidden = true
-    addSubview(countdown)
+    countdownBackdrop.isHidden = true
+    countdownBackdrop.wantsLayer = true
+    countdownBackdrop.layer?.backgroundColor = NSColor(white: 0.065, alpha: 0.96).cgColor
+    countdownBackdrop.layer?.borderColor = NSColor(white: 1, alpha: 0.35).cgColor
+    countdownBackdrop.layer?.borderWidth = 1
+    addSubview(countdownBackdrop)
+    countdownBackdrop.addSubview(countdown)
     #if DEBUG
       NotificationCenter.default.addObserver(
         self, selector: #selector(legacyFallback),
@@ -184,6 +192,7 @@ import QuartzCore
     self.style = style
     self.fadesTopEdge = fadesTopEdge
     frame.size = size
+    layoutCountdown(in: size)
     topPadding = size.height * (guideFractionOverride ?? style.readingGuideFraction)
     scroll.frame = bounds
     let columnFraction = columnWidthFractionOverride ?? style.columnWidthFraction
@@ -206,15 +215,24 @@ import QuartzCore
     prepareLayout(around: 0)
     apply(position: currentPosition)
   }
+  // Size the badge during preparation. A display tick only changes the digit.
+  private func layoutCountdown(in size: CGSize) {
+    let fontSize = min(96, max(18, size.height * (compactCountdown ? 0.42 : 0.2)))
+    countdown.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
+    let width = ceil(fontSize * 1.8)
+    let height = ceil(fontSize * 1.5)
+    countdownBackdrop.frame = CGRect(
+      x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+    countdownBackdrop.layer?.cornerRadius = height * 0.3
+    let line = countdown.intrinsicContentSize.height
+    countdown.frame = CGRect(x: 0, y: (height - line) / 2, width: width, height: line)
+  }
   func showCountdown(_ digit: Int?) {
-    if digit == nil && countdown.isHidden { return }
+    guard digit != visibleDigit else { return }
+    visibleDigit = digit
+    countdownBackdrop.isHidden = digit == nil
     countdown.isHidden = digit == nil
-    if let digit, countdown.stringValue != String(digit) { countdown.stringValue = String(digit) }
-    if compactCountdown {
-      countdown.font = .monospacedDigitSystemFont(
-        ofSize: min(96, max(28, bounds.height * 0.45)), weight: .semibold)
-    }
-    countdown.frame = CGRect(x: 0, y: bounds.height * 0.25, width: bounds.width, height: 120)
+    if let digit { countdown.stringValue = String(digit) }
   }
   func updateAids(_ next: ReadingStyle) {
     let previous = style
