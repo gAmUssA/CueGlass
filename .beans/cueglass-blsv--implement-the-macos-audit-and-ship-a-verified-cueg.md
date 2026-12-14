@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T13:46:19Z
+updated_at: 2026-12-14T13:48:46Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -25,3 +25,5 @@ The owner authorized TestFlight distribution to Internal, Friends and Public Bet
 B14–16, B21, B25 and B26. Added explicit, confirmed Dock return and a safe stop, pre-exposure disclosure, microphone indicators on both control surfaces and recoverable controls. Verified 116 native operator tests, 62 operator/voice tests, local window flags and simulated speech-state renders. Physical microphone behavior remains a hardware check.
 
 B17–20 and keyboard portions of B23/A04. Unified Present commands, removed duplicate Recents, gated cloud commands, restored native Settings and protected editing shortcuts and Escape. Covered the foreground and background ownership paths, migration, aliases, recorder and tour. A window-close test caught a deferred SwiftUI callback to a released controller. Changed hosted views to use weak references. Full native suite passed 214 tests, core passed 143. The subsequent 22-test operator rerun passed alongside a deliberate failing import regression.
+
+B27. Imports use AppKit draft names and retain a visible Imported indicator until Save. Multiple files open in order and failures appear in the script pane with details. All 37 focused tests passed. The live drop check opened two matching basenames, reported a PDF, suggested Opening remarks 2.cueflow and kept both the running take and original file bytes intact after Save cancellation.

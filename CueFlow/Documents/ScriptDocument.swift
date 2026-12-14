@@ -51,6 +51,13 @@ import os
     super.init()
     undoManager = ScriptUndoManager()
   }
+  // Keep the proposed name separate from the import URL. AppKit uniquifies draft
+  // names, offers one on first Save and switches to the saved file name afterwards.
+  fileprivate var importedName: String?
+  var isImportedDraft: Bool { importedName != nil && fileURL == nil }
+  override func defaultDraftName() -> String {
+    importedName ?? super.defaultDraftName()
+  }
   var scriptUndo: ScriptUndoManager? { undoManager as? ScriptUndoManager }
   var hasReadableSource: Bool { source.string.contains { !$0.isWhitespace } }
   static let emptyScriptError = NSError(
@@ -228,6 +235,7 @@ import os
       let doc = ScriptDocument()
       doc.source = result.attributed
       doc.model.title = url.deletingPathExtension().lastPathComponent
+      doc.importedName = doc.model.title
       doc.notice = result.warnings.joined(separator: " ")
       doc.fileType = ScriptDocument.nativeType
       doc.updateChangeCount(.changeDone)

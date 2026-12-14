@@ -47,6 +47,10 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var liveDestination: String?
   @Published var empty = true
   @Published var canInsertSample = true
+  @Published var dropFailures: [String] = []
+  var dropSummary: String {
+    dropFailures.count == 1 ? "Couldn’t open 1 file" : "Couldn’t open \(dropFailures.count) files"
+  }
   @Published var wordCount = 0
   @Published var measuringPreview = false
   @Published var browsingScript = false
@@ -214,7 +218,7 @@ private enum CameraDockReturnSurface {
       }
     }
   }
-  var onDrop: ((URL) -> Void)?
+  var onDrop: (([URL]) -> Void)?
   lazy var decoration: EditorDecoration = {
     let view = EditorDecoration()
     view.editor = self
@@ -291,12 +295,14 @@ private enum CameraDockReturnSurface {
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
       ? .copy : super.draggingEntered(sender)
   }
+  static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
+    pasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+  }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    if let urls = sender.draggingPasteboard.readObjects(
-      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-      let url = urls.first
-    {
-      onDrop?(url)
+    let urls = Self.fileURLs(from: sender.draggingPasteboard)
+    if !urls.isEmpty, let onDrop {
+      onDrop(urls)
       return true
     }
     return super.performDragOperation(sender)
@@ -493,7 +499,10 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     editorColumn.alignment = .width
     editorColumn.translatesAutoresizingMaskIntoConstraints = false
     editorBanner.translatesAutoresizingMaskIntoConstraints = false
+    tools.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
+      tools.leadingAnchor.constraint(equalTo: editorColumn.leadingAnchor),
+      tools.trailingAnchor.constraint(equalTo: editorColumn.trailingAnchor),
       editorBanner.leadingAnchor.constraint(equalTo: editorColumn.leadingAnchor),
       editorBanner.trailingAnchor.constraint(equalTo: editorColumn.trailingAnchor),
     ])
@@ -654,6 +663,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     Task { await script.refreshCloudStatus() }
   }
   required init?(coder: NSCoder) { fatalError("Use init(document:)") }
+
+  override func windowTitle(forDocumentDisplayName displayName: String) -> String {
+    let title = super.windowTitle(forDocumentDisplayName: displayName)
+    return script.isImportedDraft ? title + " — Imported" : title
+  }
 
   private static func currentVoiceCapability() -> VoiceFollowPlatformCapability {
     let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -1857,9 +1871,18 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       self.refresh()
     }
   }
-  func openDrop(_ url: URL) {
-    NSDocumentController.shared.openDocument(withContentsOf: url, display: true) {
-      [weak self] _, _, error in if let error { self?.present(error) }
+  func openDrop(_ urls: [URL]) {
+    Task { @MainActor [weak self] in
+      var latest: OperatorWindowController?
+      let failures = await ScriptDrop.open(urls) { url in
+        let (document, _) = try await NSDocumentController.shared.openDocument(
+          withContentsOf: url, display: true)
+        latest = document.windowControllers.compactMap { $0 as? OperatorWindowController }.first
+      }
+      guard !failures.isEmpty, let owner = latest ?? self else { return }
+      // A modal alert would take the keyboard away from a live take.
+      owner.state.dropFailures.append(contentsOf: failures)
+      OperatorAnnouncement.post(owner.state.dropSummary, in: owner.window)
     }
   }
   var containerID: String { AppDelegate.iCloudContainerIdentifier() }

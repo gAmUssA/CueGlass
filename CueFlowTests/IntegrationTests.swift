@@ -427,3 +427,64 @@ extension IntegrationTests {
     #expect(!undo.canUndo)
   }
 }
+
+extension IntegrationTests {
+  @Test func importsHaveDistinctDraftNamesUntilFirstSave() throws {
+    let original = Data("Opening words".utf8)
+    let input = try fixture("Opening remarks.TXT", original)
+    defer { cleanup(input) }
+    let controller = CueFlowDocumentController()
+    var imports: [ScriptDocument] = []
+    defer {
+      for doc in imports {
+        doc.updateChangeCount(.changeCleared)
+        doc.close()
+      }
+    }
+    for _ in 1...2 {
+      let doc = try #require(
+        controller.makeDocument(withContentsOf: input, ofType: "public.plain-text")
+          as? ScriptDocument)
+      NSDocumentController.shared.addDocument(doc)
+      imports.append(doc)
+      doc.makeWindowControllers()
+      let window = try #require(doc.windowControllers.first)
+      window.synchronizeWindowTitleWithDocumentName()
+      #expect(doc.model.title == "Opening remarks")
+      #expect(doc.fileURL == nil && doc.isDocumentEdited)
+      #expect(doc.displayName.hasPrefix("Opening remarks"))
+      #expect(window.window?.title == doc.displayName + " — Imported")
+    }
+    #expect(imports[0].displayName != imports[1].displayName)
+    let first = imports[0]
+    first.fileURL = root.appendingPathComponent("Native copy.cueflow")
+    first.windowControllers.first?.synchronizeWindowTitleWithDocumentName()
+    #expect(first.windowControllers.first?.window?.title.hasPrefix("Native copy") == true)
+    #expect(first.windowControllers.first?.window?.title.contains("Imported") == false)
+    #expect(try Data(contentsOf: input) == original)
+  }
+}
+
+extension IntegrationTests {
+  @Test func dropReportsEachFailureAndContinuesPastCancellation() async throws {
+    let names = ["Opening.TXT", "Notes.pdf", "Cancel.rtf", "Broken.rtf", "Cues.cueflow", "End.txt"]
+    let urls = names.map { root.appendingPathComponent($0) }
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    #expect(pasteboard.writeObjects(urls as [NSURL]))
+    let read = DropEditor.fileURLs(from: pasteboard)
+    #expect(read.map(\.lastPathComponent) == names)
+    var opened: [String] = []
+    let failures = await ScriptDrop.open(read) { url in
+      switch url.lastPathComponent {
+      case "Cancel.rtf": throw CocoaError(.userCancelled)
+      case "Broken.rtf": throw ImportError.invalidRTF
+      default: opened.append(url.lastPathComponent)
+      }
+    }
+    #expect(opened == ["Opening.TXT", "Cues.cueflow", "End.txt"])
+    #expect(failures.count == 2)
+    #expect(failures.first?.contains("Notes.pdf") == true)
+    #expect(failures.last?.contains("Broken.rtf") == true)
+  }
+}

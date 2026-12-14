@@ -41,9 +41,30 @@ import SwiftUI
 struct ScriptTools: View {
   @ObservedObject var state: OperatorState
   weak var controller: OperatorWindowController?
+  @State private var showDropReport = false
 
   var body: some View {
     VStack(spacing: 0) {
+      if !state.dropFailures.isEmpty {
+        Divider()
+        HStack {
+          Label(state.dropSummary, systemImage: "exclamationmark.triangle")
+          Spacer(minLength: 4)
+          Button("Details") { showDropReport = true }
+            .popover(isPresented: $showDropReport) {
+              ScrollView {
+                Text(state.dropFailures.joined(separator: "\n\n"))
+                  .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+              }.padding().frame(width: 330, height: 220)
+            }
+          Button {
+            state.dropFailures.removeAll()
+          } label: {
+            Image(systemName: "xmark")
+          }
+          .buttonStyle(.borderless).accessibilityLabel("Dismiss import errors")
+        }.controlSize(.small).padding(.horizontal, 14).frame(height: 38)
+      }
       Divider()
       HStack {
         if state.empty {
