@@ -235,6 +235,22 @@ struct StageFooter: View {
         Text("lpm").font(.system(size: 11)).foregroundStyle(.secondary)
       }
       .opacity(state.secondaryControlsHidden ? 0 : 1)
+      if !state.contrastWarning.isEmpty || state.highContrastText {
+        HStack(spacing: 10) {
+          if state.contrastWarning.isEmpty {
+            Label("High-contrast text", systemImage: "circle.lefthalf.filled")
+          } else {
+            Label(state.contrastWarning, systemImage: "exclamationmark.triangle")
+          }
+          Spacer(minLength: 0)
+          Button(state.contrastAction) { controller?.toggleHighContrast() }
+            .controlSize(.small)
+            .help(
+              "For this window and its live output only. Keeps the original formatting in the script."
+            )
+        }
+        .fixedSize(horizontal: false, vertical: true)
+      }
       if state.dockLive {
         Label(
           OperatorWindowController.cameraDockCaptureDisclosure,

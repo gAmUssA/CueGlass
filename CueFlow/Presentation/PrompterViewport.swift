@@ -35,6 +35,84 @@ import QuartzCore
   private(set) var topPadding: Double = 0
   private var snapshotID: UUID?
   private var style = ReadingStyle()
+  private var promptInks: Set<PromptInk> = []
+  private(set) var contrastInk: NSColor?
+
+  enum Backing {
+    case opaque
+    case floating(alpha: Double)
+    case dock
+  }
+
+  private var originalColors: NSAttributedString?
+
+  /// Change only color attributes in this viewport's derived storage. TextKit
+  /// caches visible fragments, so rendering attributes alone can leave the old
+  /// colors onscreen until the next appearance change. No font or layout changes.
+  private func applyContrastInk(_ ink: NSColor?) {
+    guard ink != contrastInk, let storage = text.textStorage, let originalColors,
+      storage.length == originalColors.length
+    else { return }
+    contrastInk = ink
+    let range = NSRange(location: 0, length: storage.length)
+    storage.beginEditing()
+    defer { storage.endEditing() }
+    storage.removeAttribute(.backgroundColor, range: range)
+    if let ink {
+      storage.addAttribute(.foregroundColor, value: ink, range: range)
+      return
+    }
+    storage.removeAttribute(.foregroundColor, range: range)
+    if style.mode == .normalized {
+      storage.addAttribute(
+        .foregroundColor, value: PresentationBuilder.color(style.foregroundRGBA),
+        range: range)
+    }
+    originalColors.enumerateAttributes(in: range) { attributes, run, _ in
+      if self.style.mode == .preserveSource, let color = attributes[.foregroundColor] {
+        storage.addAttribute(.foregroundColor, value: color, range: run)
+      }
+      if let highlight = attributes[.backgroundColor] {
+        storage.addAttribute(.backgroundColor, value: highlight, range: run)
+      }
+    }
+  }
+
+  func updateContrast(highContrast: Bool, backing: Backing) -> Double {
+    var windowAlpha = 1.0
+    var panelAlpha = 1.0
+    var onBlack = false
+    switch backing {
+    case .opaque: break
+    case .floating(let alpha):
+      windowAlpha = alpha
+      panelAlpha = style.textPanelOpacity
+    case .dock:
+      panelAlpha = panelBackground.isHidden ? 0 : style.textPanelOpacity
+      onBlack = true
+    }
+    func ratio(_ ink: [Double], highlight: [Double]? = nil) -> Double {
+      Contrast.worst(
+        text: ink, background: style.backgroundRGBA, windowAlpha: windowAlpha,
+        panelAlpha: panelAlpha, highlight: highlight, onBlack: onBlack)
+    }
+    if highContrast {
+      let white = ratio([1, 1, 1, 1])
+      let black = ratio([0, 0, 0, 1])
+      applyContrastInk(white >= black ? .white : .black)
+      return max(white, black)
+    }
+    applyContrastInk(nil)
+    var worst = 21.0
+    text.effectiveAppearance.performAsCurrentDrawingAppearance {
+      for pair in promptInks {
+        let foreground = pair.foreground.flatMap(PromptInk.rgba) ?? style.foregroundRGBA
+        worst = min(worst, ratio(foreground, highlight: pair.highlight.flatMap(PromptInk.rgba)))
+        if worst == 1 { break }
+      }
+    }
+    return worst
+  }
   private var preparedUntil: Double = 0
   private(set) var endPosition: Double?
   private(set) var voiceLineTable: VoiceLineTable?
@@ -112,7 +190,12 @@ import QuartzCore
     text.textContainerInset = CGSize(width: insetX, height: topPadding)
     text.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
     text.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
-    let built = PresentationBuilder.build(snapshot.attributed, style: style)
+    contrastInk = nil
+    originalColors = snapshot.attributed
+    promptInks.removeAll(keepingCapacity: true)
+    let built = PresentationBuilder.build(snapshot.attributed, style: style) { [self] ink in
+      promptInks.insert(ink)
+    }
     text.textStorage?.setAttributedString(
       centersText ? PresentationBuilder.centered(built) : built)
     updateAids(style)
@@ -133,7 +216,8 @@ import QuartzCore
   }
   func updateAids(_ next: ReadingStyle) {
     let previous = style
-    if previous.foregroundRGBA != next.foregroundRGBA && next.mode == .normalized {
+    if contrastInk == nil, previous.foregroundRGBA != next.foregroundRGBA, next.mode == .normalized
+    {
       text.textStorage?.addAttribute(
         .foregroundColor, value: PresentationBuilder.color(next.foregroundRGBA),
         range: NSRange(location: 0, length: text.string.utf16.count))

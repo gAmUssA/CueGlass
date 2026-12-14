@@ -488,3 +488,42 @@ extension IntegrationTests {
     #expect(failures.last?.contains("Broken.rtf") == true)
   }
 }
+
+extension IntegrationTests {
+  @Test func highlightedEditorTextStaysReadableAcrossAppearances() throws {
+    let doc = ScriptDocument()
+    let script = NSMutableAttributedString(
+      string: "One Two Three", attributes: [.foregroundColor: NSColor.white])
+    script.addAttribute(
+      .backgroundColor, value: NSColor.white, range: NSRange(location: 0, length: 3))
+    script.addAttributes(
+      [.backgroundColor: NSColor.black, .foregroundColor: NSColor.black],
+      range: NSRange(location: 4, length: 3))
+    doc.source = script.copy() as! NSAttributedString
+    let c = OperatorWindowController(document: doc)
+    defer { c.close() }
+    let editor = c.editor
+    let manager = try #require(editor.textLayoutManager)
+    let content = try #require(manager.textContentManager)
+    let before = try doc.data(ofType: ScriptDocument.nativeType)
+    let undo = try #require(editor.undoManager)
+    undo.removeAllActions()
+    for appearance in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+      editor.appearance = NSAppearance(named: appearance)
+      editor.refreshAppearanceRendering()
+      var colors: [Int: NSColor] = [:]
+      manager.enumerateRenderingAttributes(from: content.documentRange.location, reverse: false) {
+        _, attributes, range in
+        let start = content.offset(from: content.documentRange.location, to: range.location)
+        let end = content.offset(from: content.documentRange.location, to: range.endLocation)
+        for i in start..<end { colors[i] = attributes[.foregroundColor] as? NSColor }
+        return true
+      }
+      #expect(colors[0] == .black && colors[4] == .white)
+      #expect(colors[8] == (appearance == .aqua ? NSColor.labelColor : nil))
+      #expect(editor.attributedString() == script && doc.source == script)
+      #expect(try doc.data(ofType: ScriptDocument.nativeType) == before)
+      #expect(!undo.canUndo && !doc.isDocumentEdited)
+    }
+  }
+}

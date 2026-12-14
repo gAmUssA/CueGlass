@@ -80,7 +80,14 @@ struct OperatorControls: View {
   // MARK: Text
 
   @ViewBuilder private var textTab: some View {
-    Section("Font") {
+    Section("Text · Saved with the script") {
+      Picker("Style", selection: binding(\.mode)) {
+        Text("Use prompt style").tag(ReadingStyle.Mode.normalized)
+        Text("Keep script formatting").tag(ReadingStyle.Mode.preserveSource)
+      }
+      .help(
+        "Use prompt style sets one font and text color. Keep script formatting scales the original fonts and keeps their colors. Both keep bold and italic emphasis."
+      )
       Picker(
         "Family",
         selection: Binding(
@@ -122,16 +129,6 @@ struct OperatorControls: View {
         }
       }
       valueSlider("Line height", path: \.lineHeightMultiplier, range: 1...2)
-      LabeledContent("Typography") {
-        Picker("Typography", selection: binding(\.mode)) {
-          Text("Normalized").tag(ReadingStyle.Mode.normalized)
-          Text("Preserve Source").tag(ReadingStyle.Mode.preserveSource)
-        }
-        .labelsHidden()
-        .help(
-          "Normalized applies the font above to the whole script. Preserve Source keeps the script's own fonts and emphasis; Size scales them."
-        )
-      }
       HStack {
         Spacer()
         Button("Other Fonts…") { controller?.otherFonts() }.disabled(preservesSource)
@@ -144,14 +141,29 @@ struct OperatorControls: View {
     }
     Section {
       ColorPicker("Text", selection: color(\.foregroundRGBA))
+        .disabled(preservesSource || state.highContrastText)
       ColorPicker("Background", selection: color(\.backgroundRGBA))
-      valueSlider("Panel opacity", path: \.textPanelOpacity, range: 0...1)
+      VStack(alignment: .leading, spacing: 4) {
+        LabeledContent("Text background opacity", value: sliderValue(\.textPanelOpacity))
+        Slider(value: binding(\.textPanelOpacity), in: 0...1)
+          .accessibilityLabel("Text background opacity")
+          .accessibilityValue(sliderValue(\.textPanelOpacity))
+      }.help("Controls the color behind the words in Floating Window and Camera Dock.")
+      Button(state.contrastAction) { controller?.toggleHighContrast() }
+        .help(
+          "Changes only the prompt in this window and its live output. Your script stays unchanged."
+        )
     } header: {
       Text("Colors")
     } footer: {
+      if state.highContrastText {
+        Text(
+          "High-contrast text is on for this window. Script colors and highlights are unchanged.")
+      } else if preservesSource {
+        Text("The script supplies text colors. Choose Use prompt style to set one color.")
+      }
       if !state.contrastWarning.isEmpty {
         Label(state.contrastWarning, systemImage: "exclamationmark.triangle")
-          .font(.caption).foregroundStyle(.secondary)
       }
     }
     Section("Reading Guide") {
@@ -439,19 +451,19 @@ struct OperatorControls: View {
       }
     } header: {
       Text("Camera Dock")
+    } footer: {
+      Text("Placement is remembered for this display.")
     }
     .onAppear { controller?.setCameraDockPlacementPreviewExpanded(true) }
     .onDisappear { controller?.setCameraDockPlacementPreviewExpanded(false) }
     Section {
-      LabeledContent("Opacity") {
-        HStack(spacing: 8) {
-          Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
-            controller?.updateFloatingOptions()
-            OperatorPreferences.store(state.floatingOpacity, key: "floatingOpacity")
-          }.accessibilityLabel("Whole floating window opacity")
-          Text("\(Int(state.floatingOpacity * 100))%").foregroundStyle(.secondary)
-            .monospacedDigit().frame(width: 52, alignment: .trailing)
-        }
+      VStack(alignment: .leading, spacing: 4) {
+        let percent = state.floatingOpacity.formatted(.percent.precision(.fractionLength(0)))
+        LabeledContent("Window opacity", value: percent)
+        Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
+          controller?.updateFloatingOptions()
+          OperatorPreferences.store(state.floatingOpacity, key: "floatingOpacity")
+        }.accessibilityLabel("Floating window opacity").accessibilityValue(percent)
       }
       Toggle("Over full-screen apps", isOn: $state.overFullScreen).onChange(
         of: state.overFullScreen
@@ -468,7 +480,8 @@ struct OperatorControls: View {
     } header: {
       Text("Floating Window")
     } footer: {
-      if !state.contrastWarning.isEmpty {
+      Text("These settings apply to this floating window and future windows.")
+      if controller?.selectedPresentationSurface == "floating" && !state.contrastWarning.isEmpty {
         Label(state.contrastWarning, systemImage: "exclamationmark.triangle")
           .font(.caption).foregroundStyle(.secondary)
       }

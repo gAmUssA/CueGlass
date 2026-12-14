@@ -170,7 +170,8 @@ public enum FrameClamp {
 }
 public enum Contrast {
   public static func worst(
-    text: [Double], background: [Double], windowAlpha: Double, panelAlpha: Double
+    text: [Double], background: [Double], windowAlpha: Double, panelAlpha: Double,
+    highlight: [Double]? = nil, onBlack: Bool = false
   ) -> Double {
     func luminance(_ c: [Double]) -> Double {
       zip(c, [0.2126, 0.7152, 0.0722]).reduce(0) { a, p in
@@ -178,17 +179,22 @@ public enum Contrast {
         return a + p.1 * (v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4))
       }
     }
-    return [0.0, 0.5, 1.0].map { backdrop in
-      let textAlpha = text.count > 3 ? text[3] : 1
-      let panel = panelAlpha * (background.count > 3 ? background[3] : 1)
-      let bg = (0..<3).map {
-        windowAlpha * panel * background[$0] + (1 - windowAlpha * panel) * backdrop
+    // Composite in drawing order. A highlight covers the panel, then the text
+    // covers the highlight, then the window blends over its actual backdrop.
+    let ink = text.count > 3 ? text[3] : 1
+    let panel = panelAlpha * (background.count > 3 ? background[3] : 1)
+    let tint = highlight ?? [0, 0, 0, 0]
+    let coverage = tint.count > 3 ? tint[3] : 1
+    let samples = onBlack ? [0.0] : [0.0, 0.5, 1.0]
+    return samples.map { backdrop in
+      let bg = (0..<3).map { i in
+        let base = panel * background[i] + (1 - panel) * backdrop
+        let paper = coverage * tint[i] + (1 - coverage) * base
+        return windowAlpha * paper + (1 - windowAlpha) * backdrop
       }
-      let fg = (0..<3).map {
-        windowAlpha
-          * (textAlpha * text[$0] + (1 - textAlpha)
-            * (panel * background[$0] + (1 - panel) * backdrop))
-          + (1 - windowAlpha) * backdrop
+      let fg = (0..<3).map { i in
+        let solid = windowAlpha * text[i] + (1 - windowAlpha) * backdrop
+        return ink * solid + (1 - ink) * bg[i]
       }
       let l1 = luminance(fg)
       let l2 = luminance(bg)

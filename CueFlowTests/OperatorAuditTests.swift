@@ -704,3 +704,69 @@ extension OperatorAuditTests {
     #expect(app.settings?.window?.isVisible == true && app.current == nil)
   }
 }
+
+extension OperatorAuditTests {
+  @Test func highContrastKeepsScriptColorsAndRunningGeometry() async throws {
+    let c = makeOperator()
+    defer { c.close() }
+    let doc = c.script
+    let sourced = NSMutableAttributedString(
+      string: doc.source.string,
+      attributes: [.font: NSFont.boldSystemFont(ofSize: 18), .foregroundColor: NSColor.black])
+    let middle = NSRange(location: 13, length: 6)
+    sourced.addAttributes(
+      [.foregroundColor: NSColor.white, .backgroundColor: NSColor.white], range: middle)
+    doc.replaceSource(sourced)
+    var style = c.state.style
+    style.mode = .preserveSource
+    c.changeStyle(style)
+    await settle(c)
+    c.toggle()
+    await settle(c)
+    let viewport = c.authoritative
+    let takeID = c.session.snapshot?.id
+    let position = viewport.currentPosition
+    let layout = viewport.layoutCount
+    let saved = try doc.data(ofType: ScriptDocument.nativeType)
+    let prompt = viewport.text.attributedString().copy() as! NSAttributedString
+    #expect(!c.state.contrastWarning.isEmpty)
+    c.toggleHighContrast()
+    #expect(c.state.highContrastText && c.state.contrastWarning.isEmpty)
+    #expect(viewport.contrastInk == .white)
+    #expect(c.session.state == .running && viewport.layoutCount == layout)
+    #expect(viewport.currentPosition == position)
+    #expect(c.session.snapshot?.id == takeID)
+    let visible = viewport.text.attributedString()
+    #expect(visible.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .white)
+    #expect(visible.attribute(.backgroundColor, at: middle.location, effectiveRange: nil) == nil)
+    #expect(
+      visible.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        == prompt.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+    #expect(visible.string == prompt.string)
+    #expect(doc.source == sourced && c.session.snapshot?.attributed == sourced)
+    #expect(try doc.data(ofType: ScriptDocument.nativeType) == saved)
+    c.showFloating()
+    await settle(c)
+    #expect(c.authoritative.contrastInk == .white)
+    c.state.floatingOpacity = 0.3
+    c.updateFloatingOptions()
+    #expect(!c.state.contrastWarning.isEmpty)
+    #expect(c.floating?.window?.alphaValue == 0.3)
+    c.state.floatingOpacity = 1
+    c.updateFloatingOptions()
+    #expect(c.state.contrastWarning.isEmpty)
+    style.backgroundRGBA = [0.98, 0.98, 0.98, 1]
+    c.changeStyle(style)
+    #expect(c.authoritative.contrastInk == .black)
+    #expect(viewport.contrastInk == .black)
+    #expect(c.state.contrastWarning.isEmpty)
+    c.toggleHighContrast()
+    #expect(viewport.contrastInk == nil && c.authoritative.contrastInk == nil)
+    #expect(viewport.text.attributedString() == prompt)
+    #expect(!c.state.contrastWarning.isEmpty)
+    #expect(c.session.snapshot?.id == takeID && doc.source == sourced)
+    #expect(
+      viewport.text.attributedString().attribute(
+        .backgroundColor, at: middle.location, effectiveRange: nil) as? NSColor == .white)
+  }
+}

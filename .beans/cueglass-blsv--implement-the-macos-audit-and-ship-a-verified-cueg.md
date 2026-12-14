@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T13:48:46Z
+updated_at: 2026-12-14T13:54:33Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -27,3 +27,5 @@ B14–16, B21, B25 and B26. Added explicit, confirmed Dock return and a safe sto
 B17–20 and keyboard portions of B23/A04. Unified Present commands, removed duplicate Recents, gated cloud commands, restored native Settings and protected editing shortcuts and Escape. Covered the foreground and background ownership paths, migration, aliases, recorder and tour. A window-close test caught a deferred SwiftUI callback to a released controller. Changed hosted views to use weak references. Full native suite passed 214 tests, core passed 143. The subsequent 22-test operator rerun passed alongside a deliberate failing import regression.
 
 B27. Imports use AppKit draft names and retain a visible Imported indicator until Save. Multiple files open in order and failures appear in the script pane with details. All 37 focused tests passed. The live drop check opened two matching basenames, reported a PDF, suggested Opening remarks 2.cueflow and kept both the running take and original file bytes intact after Save cancellation.
+
+B22 and A05. Use High-Contrast Text applies to derived prompt storage and restores authored colors and highlights without changing layout or file bytes. The editor now corrects invisible highlights in its drawing layer. Contrast includes highlighting, Camera Dock backing and actual floating opacity. After a drawing-only attempt failed to refresh visible fragments, verified immediate light and dark results in real app windows. 45 focused native and 144 core tests passed.

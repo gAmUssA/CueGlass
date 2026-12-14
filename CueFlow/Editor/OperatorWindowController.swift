@@ -36,6 +36,10 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var clickThrough = false
   @Published var overFullScreen = true
   @Published var contrastWarning = ""
+  @Published var highContrastText = false
+  var contrastAction: String {
+    highContrastText ? "Restore Colors" : "Use High-Contrast Text"
+  }
   @Published var style = ReadingStyle()
   @Published var horizontal = UserDefaults.standard.bool(forKey: "reflectHorizontal")
   @Published var vertical = UserDefaults.standard.bool(forKey: "reflectVertical")
@@ -158,63 +162,54 @@ private enum CameraDockReturnSurface {
     super.viewDidChangeEffectiveAppearance()
     refreshAppearanceRendering()
   }
-  /// Re-applies display-only colors to every stored run; TextKit 2 does not
-  /// re-run the validator for fragments it has already laid out.
+  /// Editor rendering never changes the RTF or contributes an undo operation.
+  /// Keep intentionally colored runs unless the surrounding paper obscures them.
   func refreshAppearanceRendering() {
-    guard let manager = textLayoutManager, let content = manager.textContentManager,
-      let storage = textStorage
-    else { return }
-    let whole = content.documentRange
-    manager.setRenderingAttributes([:], for: whole)
-    if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-      storage.enumerateAttribute(
-        .foregroundColor, in: NSRange(location: 0, length: storage.length)
-      ) { value, run, _ in
-        var nearBlack = value == nil
-        self.effectiveAppearance.performAsCurrentDrawingAppearance {
-          if let color = (value as? NSColor)?.usingColorSpace(.sRGB) {
-            nearBlack = max(color.redComponent, color.greenComponent, color.blueComponent) <= 0.1
-          }
-        }
-        guard nearBlack, let start = content.location(whole.location, offsetBy: run.location),
-          let end = content.location(start, offsetBy: run.length),
-          let range = NSTextRange(location: start, end: end)
-        else { return }
-        manager.setRenderingAttributes([.foregroundColor: NSColor.labelColor], for: range)
-      }
-    }
+    guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
+    applyEditorColors(manager, in: content.documentRange)
     needsDisplay = true
   }
   func installAppearanceRendering() {
     textLayoutManager?.renderingAttributesValidator = { [weak self] manager, fragment in
-      guard let self, let storage = self.textStorage,
-        let content = manager.textContentManager
-      else { return }
-      manager.setRenderingAttributes([:], for: fragment.rangeInElement)
-      guard self.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua else {
-        return
-      }
-      let start = content.offset(
-        from: content.documentRange.location, to: fragment.rangeInElement.location)
-      let end = content.offset(
-        from: content.documentRange.location, to: fragment.rangeInElement.endLocation)
-      guard start >= 0, end <= storage.length, end > start else { return }
-      storage.enumerateAttribute(
-        .foregroundColor, in: NSRange(location: start, length: end - start)
-      ) {
-        value, run, _ in
-        var nearBlack = value == nil
-        self.effectiveAppearance.performAsCurrentDrawingAppearance {
-          if let color = (value as? NSColor)?.usingColorSpace(.sRGB) {
-            nearBlack = max(color.redComponent, color.greenComponent, color.blueComponent) <= 0.1
+      self?.applyEditorColors(manager, in: fragment.rangeInElement)
+    }
+    refreshAppearanceRendering()
+  }
+  private func applyEditorColors(_ manager: NSTextLayoutManager, in range: NSTextRange) {
+    guard let content = manager.textContentManager, let storage = textStorage else { return }
+    manager.setRenderingAttributes([:], for: range)
+    let base = content.documentRange.location
+    let start = content.offset(from: base, to: range.location)
+    let end = content.offset(from: base, to: range.endLocation)
+    guard start >= 0, end <= storage.length, end > start else { return }
+    let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      let paper = PromptInk.rgba(.textBackgroundColor) ?? (dark ? [0, 0, 0, 1] : [1, 1, 1, 1])
+      storage.enumerateAttributes(in: NSRange(location: start, length: end - start)) {
+        attributes, run, _ in
+        let color = attributes[.foregroundColor] as? NSColor ?? .black
+        guard let rgb = PromptInk.rgba(color) else { return }
+        let substitute: NSColor
+        if let highlight = attributes[.backgroundColor] as? NSColor,
+          let tint = PromptInk.rgba(highlight)
+        {
+          func contrast(_ ink: [Double]) -> Double {
+            Contrast.worst(
+              text: ink, background: paper, windowAlpha: 1, panelAlpha: 1, highlight: tint)
           }
+          guard contrast(rgb) < 4.5 else { return }
+          substitute = contrast([1, 1, 1, 1]) > contrast([0, 0, 0, 1]) ? .white : .black
+        } else {
+          let illegible =
+            dark ? max(rgb[0], rgb[1], rgb[2]) <= 0.1 : min(rgb[0], rgb[1], rgb[2]) >= 0.9
+          guard illegible || rgb[3] < 0.1 else { return }
+          substitute = .labelColor
         }
-        guard nearBlack,
-          let location = content.location(content.documentRange.location, offsetBy: run.location),
+        guard let location = content.location(base, offsetBy: run.location),
           let endLocation = content.location(location, offsetBy: run.length),
-          let range = NSTextRange(location: location, end: endLocation)
+          let runRange = NSTextRange(location: location, end: endLocation)
         else { return }
-        manager.setRenderingAttributes([.foregroundColor: NSColor.labelColor], for: range)
+        manager.setRenderingAttributes([.foregroundColor: substitute], for: runRange)
       }
     }
   }
@@ -1180,6 +1175,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       snapshot: snapshot, style: style, size: session.logicalSize,
       guideFractionOverride: dockLayout?.guideFraction,
       fadesTopEdge: cameraDock == nil)
+    if state.highContrastText { updatePromptContrast() }
     for (viewport, reflection) in [
       (preview.reflection.viewport, preview.reflection),
       (output?.reflection.viewport, output?.reflection),
@@ -2271,32 +2267,47 @@ extension OperatorWindowController {
       cameraDock != nil
       ? [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
       : state.overFullScreen ? [.canJoinAllSpaces, .fullScreenAuxiliary] : []
-    var inks = [state.style.foregroundRGBA]
-    if state.style.mode == .preserveSource {
-      inks = []
-      let source = session.snapshot?.attributed ?? script.source
-      source.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: source.length)) {
-        value, _, _ in
-        let color = (value as? NSColor ?? .black).usingColorSpace(.sRGB)
-        if let color {
-          inks.append([
-            color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent,
-          ])
-        }
-      }
+    updatePromptContrast()
+  }
+
+  func toggleHighContrast() {
+    state.highContrastText.toggle()
+    updatePromptContrast()
+    restoreChrome()
+    OperatorAnnouncement.post(
+      state.highContrastText ? "High-contrast text on" : "Prompt colors restored", in: window)
+  }
+
+  private func updatePromptContrast() {
+    let enabled = state.highContrastText
+    var ratio = preview.reflection.viewport.updateContrast(highContrast: enabled, backing: .opaque)
+    if let output {
+      ratio = min(
+        ratio, output.reflection.viewport.updateContrast(highContrast: enabled, backing: .opaque))
     }
-    let ratio =
-      inks.map {
-        Contrast.worst(
-          text: $0, background: state.style.backgroundRGBA,
-          windowAlpha: floating != nil && cameraDock == nil ? state.floatingOpacity : 1,
-          panelAlpha: floating == nil ? 1 : state.style.textPanelOpacity)
-      }.min() ?? 1
-    state.contrastWarning =
-      ratio < 4.5
-      ? String(
-        format: "Low contrast (%.1f:1 over some backgrounds). Increase opacity or change colors.",
-        ratio) : ""
+    if let floating {
+      let backing: PrompterViewport.Backing =
+        cameraDock == nil
+        ? .floating(alpha: state.floatingOpacity) : .dock
+      ratio = min(
+        ratio, floating.reflection.viewport.updateContrast(highContrast: enabled, backing: backing))
+    }
+    let warning: String
+    if ratio < 4.5 && !state.empty {
+      let low = String(format: "Low contrast (%.1f:1).", ratio)
+      if enabled && floating != nil {
+        warning =
+          low
+          + (cameraDock == nil
+            ? " Increase window or text background opacity."
+            : " Increase text background opacity.")
+      } else {
+        warning = low + (enabled ? " Adjust the background." : "")
+      }
+    } else {
+      warning = ""
+    }
+    if state.contrastWarning != warning { state.contrastWarning = warning }
   }
 
   func cameraDockResized(to size: CGSize) {

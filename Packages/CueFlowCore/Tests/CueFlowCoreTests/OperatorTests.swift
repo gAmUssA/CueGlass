@@ -237,3 +237,18 @@ import Testing
   #expect(migrated.command(for: .init("b", command: true)) == nil)
   #expect(CommandMap().command(for: .init("space")) == .toggle)
 }
+
+@Test func promptContrastIncludesHighlightsAndBackdrop() {
+  let white: [Double] = [1, 1, 1, 1]
+  let black: [Double] = [0, 0, 0, 1]
+  #expect(
+    Contrast.worst(text: white, background: black, windowAlpha: 1, panelAlpha: 1, highlight: white)
+      == 1)
+  #expect(
+    Contrast.worst(
+      text: white, background: black, windowAlpha: 1, panelAlpha: 1, highlight: [1, 1, 1, 0]) == 21)
+  #expect(
+    Contrast.worst(text: white, background: white, windowAlpha: 1, panelAlpha: 0, onBlack: true)
+      == 21)
+  #expect(Contrast.worst(text: white, background: white, windowAlpha: 1, panelAlpha: 0) == 1)
+}

@@ -2,12 +2,20 @@ import AppKit
 import CueFlowCore
 
 @MainActor enum PresentationBuilder {
-  static func build(_ source: NSAttributedString, style: ReadingStyle) -> NSAttributedString {
+  static func build(
+    _ source: NSAttributedString, style: ReadingStyle,
+    collectInk: ((PromptInk) -> Void)? = nil
+  ) -> NSAttributedString {
     let result = NSMutableAttributedString(attributedString: source)
     let range = NSRange(location: 0, length: result.length)
     result.removeAttribute(.link, range: range)
     result.removeAttribute(.attachment, range: range)
     source.enumerateAttributes(in: range) { attrs, run, _ in
+      collectInk?(
+        PromptInk(
+          foreground: style.mode == .preserveSource
+            ? attrs[.foregroundColor] as? NSColor ?? .black : nil,
+          highlight: attrs[.backgroundColor] as? NSColor))
       let original = attrs[.font] as? NSFont ?? NSFont.systemFont(ofSize: 18)
       let size =
         style.mode == .normalized ? style.fontSize : original.pointSize * style.fontSize / 18
@@ -60,5 +68,16 @@ import CueFlowCore
   }
   static func color(_ values: [Double]) -> NSColor {
     NSColor(srgbRed: values[0], green: values[1], blue: values[2], alpha: values[3])
+  }
+}
+
+/// A missing foreground here means the adjustable prompt color. Keep the distinct
+/// source runs during layout so changing window opacity never rescans the script.
+struct PromptInk: Hashable {
+  let foreground: NSColor?
+  let highlight: NSColor?
+  static func rgba(_ color: NSColor) -> [Double]? {
+    guard let sRGB = color.usingColorSpace(.sRGB) else { return nil }
+    return [sRGB.redComponent, sRGB.greenComponent, sRGB.blueComponent, sRGB.alphaComponent]
   }
 }
