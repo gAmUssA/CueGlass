@@ -95,6 +95,7 @@ import Testing
   }
   @Test func immutableTakeAndStall() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     var time = 0.0
     session.clock = { time }
@@ -160,6 +161,7 @@ import Testing
   }
   @Test func displayLinkTeardownAndFocus() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.toggle(doc)
@@ -188,7 +190,9 @@ import Testing
     let window = try #require(controller.window)
     window.makeKeyAndOrderFront(nil)
     window.contentView?.layoutSubtreeIfNeeded()
-    #expect(controller.preview.reflection.viewport.text.string.contains("Welcome to CueGlass"))
+    #expect(controller.preview.reflection.viewport.text.string.isEmpty)
+    #expect(controller.editor.usesFindBar)
+    #expect(!doc.isDocumentEdited)
     let view = try #require(window.contentView)
     let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -211,7 +215,8 @@ import Testing
         charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!),
         isARepeat: false, keyCode: 124))
     window.sendEvent(right)
-    #expect(controller.editor.string.hasPrefix(" "))
+    #expect(controller.editor.string == " ")
+    controller.editor.insertText("Rehearsal", replacementRange: controller.editor.selectedRange())
     #expect(controller.session.state == .idle)
     controller.session.clock = { 10 }
     controller.state.countdown = 0
@@ -220,7 +225,7 @@ import Testing
     #expect(!controller.editor.isEditable)
     let second = OperatorWindowController(document: ScriptDocument())
     #expect(throws: (any Error).self) { try PresentationCoordinator.shared.claim(second) }
-    #expect(controller.session.state == .paused)
+    #expect(controller.session.state == .running)
     controller.stop()
     #expect(controller.editor.isEditable)
     second.close()
@@ -237,6 +242,7 @@ import Testing
   @Test func outputLossRetainsLastPresentedPosition() throws {
     let display = try #require(DisplayDescriptor.all().first)
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     controller.session.clock = { 0 }
     try controller.session.prepare(doc)

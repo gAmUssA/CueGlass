@@ -40,6 +40,20 @@ public enum TimedScrollError: Error, LocalizedError, Equatable {
   }
 }
 public enum TimedScrollSolver {
+  /// Seconds that can be represented at the measured line advance and legal velocity.
+  public static func durationRange(
+    position: Double, end: Double?, lineAdvance: Double, maximum: Double
+  ) -> ClosedRange<Double>? {
+    guard let end, end.isFinite, position.isFinite, end > position,
+      lineAdvance.isFinite, lineAdvance > 0, maximum.isFinite, maximum >= 2
+    else { return nil }
+    let distance = end - position
+    let minimumDuration = distance / min(2000, min(240, maximum) * lineAdvance / 60)
+    let maximumDuration = min(36000, distance / max(0.1, 2 * lineAdvance / 60))
+    guard minimumDuration > 0, minimumDuration <= maximumDuration else { return nil }
+    return minimumDuration...maximumDuration
+  }
+
   public static func solve(
     position: Double, end: Double?, seconds: Double, lineAdvance: Double, maximum: Double
   ) throws -> Double {
@@ -91,15 +105,42 @@ public struct ScrubGate: Sendable {
     -rawY * (precise ? 1 : lineAdvance) / max(0.001, scale) * (verticalReflection ? -1 : 1)
   }
 }
+/// Source statistics are independent of font and viewport. Offsets use TextKit's UTF-16 units.
+public struct ScriptMetrics: Equatable, Sendable {
+  public let paragraphStarts: [Int]
+  public let wordCount: Int
+
+  public init(_ text: String) {
+    var starts: [Int] = []
+    var start = 0
+    var offset = 0
+    var inWord = false
+    var count = 0
+    var blank = true
+    for scalar in text.unicodeScalars {
+      let space = scalar.properties.isWhitespace
+      if !space {
+        if blank {
+          starts.append(start)
+          blank = false
+        }
+        if !inWord { count += 1 }
+      }
+      inWord = !space
+      offset += scalar.value > 0xFFFF ? 2 : 1
+      if scalar == "\n" || scalar == "\r" || scalar == "\u{2029}" {
+        start = offset
+        blank = true
+      }
+    }
+    wordCount = count
+    paragraphStarts = starts
+  }
+}
+
 public enum ParagraphIndex {
   public static func starts(in text: String) -> [Int] {
-    var result: [Int] = []
-    var offset = 0
-    for line in text.components(separatedBy: "\n") {
-      if !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.append(offset) }
-      offset += line.utf16.count + 1
-    }
-    return result
+    ScriptMetrics(text).paragraphStarts
   }
   public static func target(
     position: Double, starts: [Double], forward: Bool, lineAdvance: Double, end: Double

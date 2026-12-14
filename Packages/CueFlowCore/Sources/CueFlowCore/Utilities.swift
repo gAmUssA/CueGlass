@@ -24,12 +24,12 @@ public enum TextDecoding {
 public enum GraphemeBoundary {
   public static func alignDown(_ offset: Int, in text: String) -> Int {
     let clamped = min(text.utf16.count, max(0, offset))
-    var result = 0
-    var cursor = 0
-    for character in text {
-      cursor += String(character).utf16.count
-      if cursor > clamped { break }
-      result = cursor
+    let units = text.utf16
+    var index = units.index(units.startIndex, offsetBy: clamped)
+    var result = clamped
+    while index > units.startIndex, String.Index(index, within: text) == nil {
+      units.formIndex(before: &index)
+      result -= 1
     }
     return result
   }

@@ -224,17 +224,28 @@ struct OperatorControls: View {
       }
       HStack {
         Spacer()
-        Button("Enable Timed Scrolling") {
+        if state.timerPending || state.timedDuration != nil {
+          Button(state.timerPending ? "Cancel" : "Turn Off") { controller.turnOffTimedScrolling() }
+        }
+        Button(state.timedDuration == nil ? "Set Time" : "Update") {
           controller.enableTimedScrolling(seconds: state.duration)
         }
       }
     } header: {
-      Text("Timed Scrolling")
+      if let duration = state.timedDuration {
+        Text("Finish in \(TakeReadout.stamp(duration))")
+      } else {
+        Text("Timed Scrolling")
+      }
     } footer: {
-      Text(
-        "Fixes the pace so the take ends on time. Manual pace changes and Follow Voice turn it off."
-      )
-      .font(.caption).foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 4) {
+        if let error = state.timingError {
+          Label(error, systemImage: "exclamationmark.triangle")
+        } else if let hint = state.durationHint {
+          Text(hint)
+        }
+        Text("Setting a time stops Follow Voice. Changing pace or direction turns timing off.")
+      }.fixedSize(horizontal: false, vertical: true).font(.caption).foregroundStyle(.secondary)
     }
     if state.voiceAvailable {
       Section {

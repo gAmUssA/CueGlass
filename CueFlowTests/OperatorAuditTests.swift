@@ -12,6 +12,7 @@ struct OperatorAuditTests {
     -> OperatorWindowController
   {
     let doc = ScriptDocument()
+    doc.fileType = ScriptDocument.nativeType
     doc.source = NSAttributedString(string: text)
     let c = OperatorWindowController(
       document: doc,
@@ -232,5 +233,177 @@ struct OperatorAuditTests {
       #expect(c.authoritative.captureAnchor() == anchor)
       #expect(c.authoritative.driver === driver && driver.authoritative)
     }
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func newScriptOnlyContainsTheFirstPaste() async throws {
+    let doc = ScriptDocument()
+    #expect(doc.source.length == 0)
+    let c = OperatorWindowController(document: doc)
+    defer { c.close() }
+    let source = "My opening 🐚\n\nAnd the next line."
+    #expect(c.authoritative.text.string.isEmpty)
+    c.editor.insertText(source, replacementRange: c.editor.selectedRange())
+    await settle(c)
+    #expect(doc.source.string == source)
+    #expect(c.authoritative.text.string == source)
+    c.editor.insertText("New", replacementRange: NSRange(location: 0, length: 2))
+    c.toggle()
+    #expect(c.session.snapshot?.attributed.string == doc.source.string)
+    c.stop()
+    c.editor.insertText("", replacementRange: NSRange(location: 0, length: doc.source.length))
+    await settle(c)
+    #expect(doc.source.length == 0)
+    #expect(c.authoritative.text.string.isEmpty)
+  }
+
+  @Test func readyNavigationSurvivesFirstPlay() async throws {
+    let c = makeOperator()
+    defer { c.close() }
+    await settle(c)
+    c.execute(.nextParagraph)
+    #expect(c.authoritative.currentPosition > 0)
+    c.scrub(delta: 9, momentum: false)
+    let start = c.authoritative.currentPosition
+    c.execute(.reverse)
+    c.toggle()
+    await settle(c)
+    #expect(c.session.timeline.direction == .reverse)
+    #expect(abs(c.authoritative.currentPosition - start) < 1)
+    #expect(c.session.state == .running)
+  }
+
+  @Test func leavingCountdownClearsPreviewBeforeNextFrame() throws {
+    let c = makeOperator()
+    defer { c.close() }
+    c.state.countdown = 5
+    c.toggle()
+    c.authoritative.showCountdown(c.session.countdownDigit)
+    #expect(!c.authoritative.countdown.isHidden)
+    #expect(c.playToolbarButton?.accessibilityLabel() == "Cancel Countdown")
+    c.toggle()
+    #expect(c.authoritative.countdown.isHidden)
+    c.stop()
+    #expect(c.authoritative.countdown.isHidden)
+  }
+
+  @Test func failedFirstTimerReturnsToEditing() async {
+    for count in [8, 170] {
+      let c = makeOperator(String(repeating: "Long line for a short recording\n", count: count))
+      defer { c.close() }
+      c.enableTimedScrolling(seconds: 1)
+      await settle(c)
+      #expect(c.session.state == .idle && c.editor.isEditable)
+      #expect(c.session.timedDuration == nil && c.pendingTimedDuration == nil)
+      #expect(c.state.status.contains("maximum"))
+      #expect(!c.state.status.contains("when ready"))
+      #expect(PresentationCoordinator.shared.owner !== c)
+    }
+  }
+
+  @Test func playbackBoundaryIgnoresTheDisplayedMessage() throws {
+    let c = makeOperator()
+    defer { c.close() }
+    var style = c.state.style
+    style.fontSize += 2
+    c.changeStyle(style)
+    #expect(!c.state.status.contains("Paused"))
+    c.toggle()
+    c.toggle()
+    c.execute(.reverse)
+    #expect(!c.session.message.contains("Timed Scrolling"))
+    c.session.message = "Anfang"
+    c.toggle()
+    #expect(c.session.state == .running && c.session.timeline.direction == .forward)
+    c.toggle()
+    c.seek(try #require(c.session.timeline.upperBound))
+    c.session.message = "Fin"
+    c.toggle()
+    #expect(c.session.state == .paused && c.authoritative.currentPosition == 0)
+  }
+
+  @Test func preparingAnotherScriptLeavesTheCurrentTakeAlone() async throws {
+    let first = makeOperator()
+    let second = makeOperator()
+    defer {
+      first.close()
+      second.close()
+    }
+    first.toggle()
+    second.toggle()
+    #expect(first.session.state == .running)
+    #expect(second.session.state == .idle)
+    first.stop()
+    second.enableTimedScrolling(seconds: 30)
+    await settle(second)
+    #expect(second.session.timedDuration == 30)
+    #expect(PresentationCoordinator.shared.owner === second)
+    first.toggle()
+    #expect(first.session.state == .idle)
+    #expect(PresentationCoordinator.shared.owner === second)
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func findIsScopedToTheEditorAndMarkSurvivesReflow() async throws {
+    let paragraphs = (1...105).map { "Paragraph \($0) 👩‍💻 of our recording." }
+    let text = paragraphs.joined(separator: "\n\n")
+    let c = makeOperator(text)
+    defer { c.close() }
+    let w = try #require(c.window)
+    w.contentView?.layoutSubtreeIfNeeded()
+    for _ in 0..<100 where c.state.measuringPreview { await settle(c) }
+    #expect(!c.state.measuringPreview && c.state.wordCount == 630)
+    #expect(c.editor.usesFindBar && c.editor.isIncrementalSearchingEnabled)
+    let menu = NSMenuItem()
+    menu.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+    c.findInScript(menu)
+    let scroll = try #require(c.editor.enclosingScrollView)
+    #expect(scroll.isFindBarVisible)
+    let offset = (text as NSString).range(of: paragraphs[79]).location
+    c.editor.setSelectedRange(NSRange(location: offset, length: 0))
+    c.startHere()
+    #expect(c.state.hasRehearsalMark)
+    #expect(c.authoritative.currentPosition > 0)
+    c.toggle()
+    await settle(c)
+    #expect(c.authoritative.captureAnchor()?.utf16Offset == offset)
+    c.toggle()
+    var style = c.state.style
+    style.fontSize = 78
+    c.changeStyle(style)
+    await settle(c)
+    c.seek(0)
+    c.returnToMark()
+    #expect(c.authoritative.captureAnchor()?.utf16Offset == offset)
+    #expect(scroll.contentView.bounds.origin.y > 0)
+    let position = c.authoritative.currentPosition
+    NotificationCenter.default.post(
+      name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    c.editor.scrollToBeginningOfDocument(nil)
+    #expect(c.state.browsingScript)
+    c.returnToCurrentLine()
+    #expect(!c.state.browsingScript && scroll.contentView.bounds.origin.y > 0)
+    #expect(c.authoritative.currentPosition == position)
+  }
+
+  @Test func pendingTimersCanBeCanceledOrReplaced() async {
+    let c = makeOperator(String(repeating: "A phrase to rehearse.\n", count: 135))
+    defer { c.close() }
+    c.enableTimedScrolling(seconds: 1)
+    #expect(c.state.timerPending)
+    c.turnOffTimedScrolling()
+    await settle(c)
+    #expect(c.session.state == .idle && c.editor.isEditable)
+    c.enableTimedScrolling(seconds: 1)
+    c.enableTimedScrolling(seconds: 300)
+    await settle(c)
+    #expect(c.state.timedDuration == 300 && c.state.timingError == nil)
+    c.enableTimedScrolling(seconds: 1)
+    #expect(c.state.timingError?.contains("Choose") == true && c.session.timedDuration == 300)
+    c.turnOffTimedScrolling()
+    #expect(c.session.timedDuration == nil)
+    #expect(c.session.preferredLPM == c.script.model.preferredSpeedLinesPerMinute)
   }
 }

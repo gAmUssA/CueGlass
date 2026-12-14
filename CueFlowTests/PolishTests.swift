@@ -23,12 +23,17 @@ import Testing
     #expect(PlaybackCommand.allCases.count == 11)
   }
 
-  @Test func newDocumentKeepsTheWelcomePrefix() {
-    let text = ScriptDocument().source.string
-    #expect(text.hasPrefix("Welcome to CueGlass"))
-    #expect(text.contains("choose File ▸ Open…"))
-    #expect(text.contains("Then press Play in the toolbar."))
-    #expect(!text.contains("Import a TXT"))
+  @Test func instructionsAreNotSavedAsNewScriptContent() throws {
+    let document = ScriptDocument()
+    let controller = OperatorWindowController(document: document)
+    defer { controller.close() }
+    #expect(controller.editor.string.isEmpty && document.source.length == 0)
+    #expect(controller.state.wordCount == 0 && controller.session.remainingSeconds == nil)
+    #expect(!document.isDocumentEdited)
+    controller.trySample()
+    #expect(document.source.string == ScriptDocument.sampleText)
+    document.undoManager?.undo()
+    #expect(document.source.string.isEmpty)
   }
 
   @Test func localBuildHidesICloudMenusAndWindowMenuHasStandardItems() throws {

@@ -142,3 +142,36 @@ import Testing
     Contrast.worst(text: [1, 1, 1, 0], background: [0, 0, 0, 1], windowAlpha: 1, panelAlpha: 1) == 1
   )
 }
+
+@Test func rehearsalMetricsKeepUTF16OffsetsAcrossBlankLinesAndUnicode() {
+  let source = "👩‍💻 hello\r\n  \n  café\u{00a0}here\u{2029}東京"
+  let metrics = ScriptMetrics(source)
+  #expect(metrics.wordCount == 5)
+  #expect(metrics.paragraphStarts == [0, 16, 28])
+  #expect(ScriptMetrics(" \r\n\t ").paragraphStarts.isEmpty)
+  #expect(ScriptMetrics(" \r\n\t ").wordCount == 0)
+  let sequence = "🇲🇽👩‍💻e\u{301}\r\n漢字"
+  for i in 0...sequence.utf16.count {
+    let offsets = sequence.indices.map { $0.utf16Offset(in: sequence) } + [sequence.utf16.count]
+    #expect(GraphemeBoundary.alignDown(i, in: sequence) == offsets.last(where: { $0 <= i }))
+  }
+}
+
+@Test func measuredDurationRangeMatchesTheSolver() throws {
+  let range = try #require(
+    TimedScrollSolver.durationRange(
+      position: 100, end: 12100, lineAdvance: 60, maximum: 120))
+  #expect(range == 100...6000)
+  for value in [range.lowerBound, range.upperBound] {
+    let pace = try TimedScrollSolver.solve(
+      position: 100, end: 12100, seconds: value, lineAdvance: 60, maximum: 120)
+    #expect((2...120).contains(pace))
+  }
+  #expect(
+    TimedScrollSolver.durationRange(position: 0, end: 6000, lineAdvance: 1000, maximum: 240)?
+      .lowerBound == 3)
+  #expect(
+    TimedScrollSolver.durationRange(position: 20, end: 20, lineAdvance: 60, maximum: 90) == nil)
+  #expect(
+    TimedScrollSolver.durationRange(position: 0, end: nil, lineAdvance: 60, maximum: 90) == nil)
+}

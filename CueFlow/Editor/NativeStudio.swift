@@ -3,7 +3,17 @@ import CueFlowCore
 import SwiftUI
 
 @MainActor final class TakeReadout: ObservableObject {
-  @Published var elapsed = "00:00"
+  @Published var playing = false
+  @Published var active = false
+  @Published var reversed = false
+  static func stamp(_ seconds: Double) -> String {
+    let value = Int(max(0, min(360_000_000, seconds.isFinite ? seconds : 0)))
+    if value >= 3600 {
+      return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60)
+    }
+    return String(format: "%d:%02d", value / 60, value % 60)
+  }
+  @Published var elapsed = "0:00"
   @Published var remaining = "—"
   @Published var pace = "30 lpm"
   @Published var wpm = "≈ — wpm"
@@ -28,6 +38,43 @@ import SwiftUI
   }
   @objc private func fire() { invoke?() }
 }
+struct ScriptTools: View {
+  @ObservedObject var state: OperatorState
+  unowned let controller: OperatorWindowController
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Divider()
+      HStack {
+        if state.empty {
+          Button("Open Script…") { NSDocumentController.shared.openDocument(nil) }
+          Button("Try a Sample") { controller.trySample() }
+            .disabled(!state.canInsertSample)
+          Spacer()
+        } else {
+          Text("\(state.wordCount) \(state.wordCount == 1 ? "word" : "words")")
+            .foregroundStyle(.secondary).monospacedDigit()
+          Spacer(minLength: 6)
+          if !state.active {
+            Button("Start Here") { controller.startHere() }
+              .help("Place the line at the insertion point on the guide and mark it for rehearsal.")
+          } else if !state.pending {
+            Button("Return to Current Line") { controller.returnToCurrentLine() }
+          }
+          if state.hasRehearsalMark {
+            Button {
+              controller.returnToMark()
+            } label: {
+              Image(systemName: "bookmark.fill")
+            }
+            .help("Return to Rehearsal Mark").accessibilityLabel("Return to Rehearsal Mark")
+          }
+        }
+      }.padding(.horizontal, 14).frame(height: 38).controlSize(.small)
+    }
+  }
+}
+
 struct StageReadout: View {
   @ObservedObject var readout: TakeReadout
   var body: some View {
@@ -62,10 +109,8 @@ struct StageReadout: View {
     ).environment(\.colorScheme, .dark)
   }
   private var statusColor: Color {
-    if readout.status == "Playing" { return .green }
-    if readout.status == "Paused" || readout.status.hasPrefix("Starting") { return .orange }
-    if readout.status == "End of script" { return .blue }
-    return .secondary
+    if readout.playing { return .green }
+    return readout.active ? .orange : .secondary
   }
   private func clock(_ value: String, label: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -94,13 +139,7 @@ struct EditorTakeBanner: View {
 struct StageFooter: View {
   @ObservedObject var state: OperatorState
   unowned let controller: OperatorWindowController
-  var noticeStatus: String? {
-    guard
-      !["", "Ready", "Paused", "Playing", "Take prepared", "Stopped — editing enabled"]
-        .contains(state.status)
-    else { return nil }
-    return state.status
-  }
+  var noticeStatus: String? { state.hasNotice ? state.status : nil }
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
@@ -157,17 +196,10 @@ struct StageFooter: View {
           if state.pending {
             Button("Load") { controller.loadLatest() }.disabled(state.running)
               .accessibilityLabel("Load Latest")
+          } else if state.blockedByOtherScript {
+            Button("Show Active Script") { controller.showActiveScript() }.controlSize(.small)
           } else if state.active && !state.running {
-            Button(
-              controller.session.message.localizedCaseInsensitiveContains("end")
-                ? "Restart" : "Resume"
-            ) {
-              if controller.session.message.localizedCaseInsensitiveContains("end") {
-                controller.restart()
-              } else {
-                controller.toggle()
-              }
-            }.controlSize(.small)
+            Button(state.action.rawValue) { controller.toggle() }.controlSize(.small)
           }
         }.padding(10).background(
           RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06))

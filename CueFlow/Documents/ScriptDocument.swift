@@ -61,13 +61,24 @@ import os
 
   static let nativeType = "io.gamov.cueglass.script"
   static let replaced = Notification.Name("CueFlowDocumentReplaced")
-  var source = NSAttributedString(
-    string:
-      "Welcome to CueGlass\n\nType or paste your script here, or choose File ▸ Open…\n\nThen press Play in the toolbar.",
-    attributes: [
-      .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor,
-      .paragraphStyle: ScriptDocument.newParagraphStyle(),
-    ])
+  var source = NSAttributedString()
+  static let sampleText = """
+    Welcome to CueGlass.
+
+    Look at the reading guide. Take a breath, then try reading these words at your natural pace.
+
+    If you are catching up with the script, slow it down. If you are waiting for the next line, speed it up.
+
+    Pause for a moment. When you are ready, pick up where you left off.
+    """
+  static func plainText(_ text: String) -> NSAttributedString {
+    NSAttributedString(
+      string: text,
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor,
+        .paragraphStyle: newParagraphStyle(),
+      ])
+  }
   static func newParagraphStyle() -> NSParagraphStyle {
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = 22

@@ -97,6 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     add(edit, "Copy", #selector(NSText.copy(_:)), "c")
     add(edit, "Paste", #selector(NSText.paste(_:)), "v")
     add(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
+    edit.addItem(.separator())
+    for (title, key, action, modifiers) in [
+      ("Find…", "f", NSTextFinder.Action.showFindInterface, NSEvent.ModifierFlags.command),
+      ("Find Next", "g", .nextMatch, .command),
+      ("Find Previous", "g", .previousMatch, [.command, .shift]),
+    ] {
+      add(edit, title, #selector(findInScript(_:)), key, modifiers: modifiers)
+      edit.items.last?.tag = Int(action.rawValue)
+    }
     let format = menu("Format")
     add(format, "Bold", #selector(NSFontManager.addFontTrait(_:)), "b")
     format.items.last?.tag = Int(NSFontTraitMask.boldFontMask.rawValue)
@@ -119,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     add(playback, "Reverse Direction", #selector(reverse))
     add(playback, "Stop Take", #selector(stopTakeAction))
     add(playback, "Focus Preview", #selector(focusPreview))
+    add(playback, "Start Here", #selector(startHere))
+    add(playback, "Return to Rehearsal Mark", #selector(returnToMark))
+    add(playback, "Return to Current Line", #selector(returnToCurrentLine))
     let view = menu("View")
     add(
       view, "Controls", #selector(controlsAction), "k",
@@ -208,6 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   @objc func floatingAction() { current?.floatingAction() }
   @objc func cameraDockAction() { current?.cameraDockAction() }
   @objc func toggleInspector() { current?.toggleInspector() }
+  @objc func findInScript(_ sender: NSMenuItem) { current?.findInScript(sender) }
+  @objc func startHere() { current?.startHere() }
+  @objc func returnToMark() { current?.returnToMark() }
+  @objc func returnToCurrentLine() { current?.returnToCurrentLine() }
   @objc func focusPreview() { current?.focusPreview() }
   @objc func toggle() { current?.toggle() }
   @objc func faster() { current?.adjustSpeed(1) }

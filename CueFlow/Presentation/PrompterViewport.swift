@@ -14,6 +14,16 @@ import QuartzCore
   let panelBackground = NSView()
   let countdown = NSTextField(labelWithString: "")
   private var measurementGeneration = 0
+  private var measuredText: String?
+  private var cachedMetrics: ScriptMetrics?
+  var metrics: ScriptMetrics {
+    if let cachedMetrics, measuredText == text.string { return cachedMetrics }
+    let next = ScriptMetrics(text.string)
+    measuredText = text.string
+    cachedMetrics = next
+    return next
+  }
+
   private var fadesTopEdge = true
   private(set) var layoutCount = 0
   private(set) var measurementChunkCount = 0
@@ -49,6 +59,8 @@ import QuartzCore
     scroll.horizontalScrollElasticity = .none
     text.isEditable = false
     text.isSelectable = false
+    text.setAccessibilityLabel("Read-only prompt")
+    text.setAccessibilityElement(false)
     text.drawsBackground = false
     text.isVerticallyResizable = true
     text.isHorizontallyResizable = false
@@ -162,6 +174,15 @@ import QuartzCore
       scroll.layer?.mask = nil
     }
   }
+  /// Use the same two bounded passes for a rehearsal and a take. The first establishes
+  /// the text extent. Settling the viewport before the second gives stable line positions.
+  func measureSettledLayout(completion: @escaping (Double, [Double], Int, Int) -> Void) {
+    measure { [weak self] _, _, _, _ in
+      guard let self else { return }
+      _ = self.captureAnchor()
+      self.measure(completion: completion)
+    }
+  }
   /// Bounded work per main-run-loop turn; never called by the display callback.
   func measure(completion: @escaping (Double, [Double], Int, Int) -> Void) {
     guard let manager = text.textLayoutManager, let content = manager.textContentManager else {
@@ -172,8 +193,8 @@ import QuartzCore
     let sourceLength = text.string.utf16.count
     measurementChunkCount = 0
     measurementWorstSeconds = 0
-    let offsets = Set(ParagraphIndex.starts(in: text.string))
-    let wordCount = text.string.split(whereSeparator: { $0.isWhitespace }).count
+    let offsets = Set(metrics.paragraphStarts)
+    let wordCount = metrics.wordCount
     var positions: [Double] = []
     var voiceLines: [VoiceLine] = []
     var lines = 0

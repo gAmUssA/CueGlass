@@ -769,7 +769,8 @@ import Testing
       footer.noticeStatus
         == "The newer script is still downloading. The current take was kept. Try Load Latest after download finishes."
     )
-    c.state.status = "Paused"
+    try c.session.pause()
+    c.refresh()
     #expect(footer.noticeStatus == nil)
   }
 
@@ -3764,7 +3765,9 @@ import Testing
   @Test func atomicLayoutResolvesOnlyFinalGeometry() throws {
     let session = PlaybackSession()
     session.clock = { 0 }
-    try session.prepare(ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("Layout test")
+    try session.prepare(script)
     try session.updateLayout(end: 10000, paragraphs: [0], wordCount: 100, lineCount: 100)
     try session.seek(9000)
     try session.enableTimed(seconds: 100)
@@ -3952,6 +3955,7 @@ import Testing
   }
   @Test func quietStudioCompositionPreservesSource() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
@@ -4036,6 +4040,7 @@ import Testing
         for: .saveToOperation)
     }
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.toggle(doc)
@@ -4084,6 +4089,7 @@ import Testing
   }
   @Test func countdownTimingAndAids() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     var time = 0.0
     controller.session.clock = { time }
@@ -4114,6 +4120,7 @@ import Testing
   }
   @Test func studioGeometryPanelAndHiddenKeys() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     let window = try #require(controller.window)
     window.makeKeyAndOrderFront(nil)
@@ -4190,6 +4197,7 @@ import Testing
   }
   @Test func timedFinishReverseAndNavigation() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.prepare(doc)
@@ -4649,7 +4657,9 @@ extension OperatorFeatureTests {
   }
 
   @Test func nativeChromeLeavesFirstRowsUncovered() throws {
-    let controller = OperatorWindowController(document: ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("First line of script")
+    let controller = OperatorWindowController(document: script)
     defer { controller.close() }
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
@@ -4824,6 +4834,7 @@ extension OperatorFeatureTests {
 extension OperatorFeatureTests {
   @Test func metadataRefreshPreservesEditorSelection() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     defer { controller.close() }
     let selected = NSRange(location: 4, length: 8)

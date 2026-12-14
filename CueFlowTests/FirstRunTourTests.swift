@@ -49,7 +49,9 @@ private final class MemoryDefaults: UserDefaults {
 
   private func open() async -> (OperatorWindowController, UserDefaults, NSWindow) {
     let defaults = MemoryDefaults(suiteName: nil)!
-    let controller = OperatorWindowController(document: ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("Practice the opening paragraph.")
+    let controller = OperatorWindowController(document: script)
     controller.tourDefaults = defaults
     let window = controller.window!
     NSApp.activate(ignoringOtherApps: true)
