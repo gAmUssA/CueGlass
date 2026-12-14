@@ -143,7 +143,9 @@ import QuartzCore
     text.isVerticallyResizable = true
     text.isHorizontallyResizable = false
     text.wantsLayer = true
-    text.textContainer?.widthTracksTextView = true
+    // configure fixes the column in logical points. Letting a scaled clip view
+    // round it to backing pixels can rewrap text when the operator resizes.
+    text.textContainer?.widthTracksTextView = false
     text.textContainer?.heightTracksTextView = false
     scroll.documentView = text
     panelBackground.wantsLayer = true
@@ -498,6 +500,15 @@ import QuartzCore
   override var focusRingMaskBounds: NSRect { bounds }
   let reflection = ReflectionContainerView(frame: .zero)
   let placementMapView = CameraDockPlacementMapView(frame: .zero)
+  private let emptyHint = NSTextField(wrappingLabelWithString: "Your script will appear here.")
+  var showsEmptyState = false {
+    didSet {
+      guard showsEmptyState != oldValue else { return }
+      emptyHint.isHidden = !showsEmptyState
+      reflection.viewport.hidesReadingGuide = showsEmptyState
+      reflection.viewport.updateReadingGuideVisibility()
+    }
+  }
   var logicalSize = CGSize(width: 1280, height: 720) {
     didSet {
       reflection.bounds = CGRect(origin: .zero, size: logicalSize)
@@ -515,6 +526,17 @@ import QuartzCore
     addSubview(reflection)
     placementMapView.isHidden = true
     addSubview(placementMapView)
+    emptyHint.isHidden = true
+    emptyHint.alignment = .center
+    emptyHint.font = .preferredFont(forTextStyle: .body)
+    emptyHint.textColor = NSColor(white: 0.8, alpha: 1)
+    emptyHint.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(emptyHint)
+    NSLayoutConstraint.activate([
+      emptyHint.centerXAnchor.constraint(equalTo: centerXAnchor),
+      emptyHint.centerYAnchor.constraint(equalTo: centerYAnchor),
+      emptyHint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+    ])
     wantsLayer = true
     layer?.backgroundColor = NSColor.black.cgColor
   }

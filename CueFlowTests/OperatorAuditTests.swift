@@ -245,10 +245,13 @@ extension OperatorAuditTests {
     defer { c.close() }
     let source = "My opening 🐚\n\nAnd the next line."
     #expect(c.authoritative.text.string.isEmpty)
+    #expect(c.preview.showsEmptyState && c.authoritative.guide.isHidden && !c.focusButton.isEnabled)
     c.editor.insertText(source, replacementRange: c.editor.selectedRange())
     await settle(c)
     #expect(doc.source.string == source)
     #expect(c.authoritative.text.string == source)
+    #expect(!c.preview.showsEmptyState && c.focusButton.isEnabled)
+    #expect(!c.authoritative.guide.isHidden)
     c.editor.insertText("New", replacementRange: NSRange(location: 0, length: 2))
     c.toggle()
     #expect(c.session.snapshot?.attributed.string == doc.source.string)
@@ -847,5 +850,72 @@ extension OperatorAuditTests {
       #expect(visited == Set(PlaybackCommand.transportButtons))
       #expect(w.makeFirstResponder(c.playToolbarButton))
     }
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func focusAndCompactInspectorPreserveTakeAndWindow() async throws {
+    let c = makeOperator(String(repeating: "Read to the guide.\n", count: 50))
+    defer { c.close() }
+    let window = try #require(c.window)
+    window.makeKeyAndOrderFront(nil)
+    c.toggle()
+    await settle(c)
+    try c.session.seek(350)
+    c.applyCurrentPosition()
+    let id = c.session.snapshot?.id
+    let logical = c.session.logicalSize
+    let anchor = try #require(c.authoritative.captureAnchor())
+    let position = c.authoritative.currentPosition
+    let count = c.authoritative.layoutCount
+    let layoutSize = c.authoritative.text.textContainer?.size
+    let originalFrame = window.frame
+    let originalPreview = c.preview.frame.width
+    let inspectorWasVisible = c.isInspectorVisible
+    c.toggleFocusMode()
+    await settle(c)
+    #expect(c.isFocusMode && !c.isInspectorVisible)
+    #expect(c.splitController.splitViewItems.first?.isCollapsed == true)
+    #expect(c.preview.frame.width > originalPreview)
+    #expect(window.frame == originalFrame)
+    #expect(window.firstResponder === c.preview)
+    #expect(window.performKeyEquivalent(with: try key(window, 53, "\u{1b}")))
+    #expect(!c.isFocusMode && c.isInspectorVisible == inspectorWasVisible)
+    #expect(window.frame == originalFrame)
+    for size in [CGSize(width: 1002, height: 800), CGSize(width: 980, height: 640)] {
+      window.setFrame(CGRect(origin: originalFrame.origin, size: size), display: false)
+      c.balancePanes()
+      #expect(!c.isInspectorVisible && c.preview.frame.width >= 540)
+      #expect(c.authoritative.text.textContainer?.size == layoutSize)
+      #expect(c.authoritative.captureAnchor() == anchor)
+      #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · Unmirrored"))
+      #expect(!c.transportChrome.frame.intersects(c.previewCaption.frame))
+      #expect(c.preview.frame.minY - c.transportChrome.frame.maxY < 60)
+      c.toggleInspector()
+      #expect(c.inspectorPopover?.isShown == true)
+      #expect(window.frame.size == size)
+      c.toggleInspector()
+      #expect(c.inspectorItem?.isCollapsed == true)
+      #expect(
+        abs(c.preview.frame.height - c.preview.frame.width * logical.height / logical.width) < 1)
+    }
+    #expect(c.session.snapshot?.id == id && c.session.state == .running)
+    #expect(c.authoritative.captureAnchor() == anchor)
+    #expect(c.authoritative.currentPosition == position)
+    #expect(c.authoritative.layoutCount == count)
+    #expect(c.session.logicalSize == logical)
+    #expect(c.focusStopButton.isHidden)
+    c.toggleFocusMode()
+    #expect(!c.focusStopButton.isHidden)
+    c.focusStopButton.performClick(nil)
+    #expect(!c.isFocusMode && c.editor.isEditable && window.firstResponder === c.editor)
+  }
+
+  @Test func longDisplayNamesFollowMirrorState() {
+    let name = String(repeating: "Conference Room ", count: 12)
+    let caption = OperatorWindowController.previewCaption(
+      screen: name, size: CGSize(width: 1920, height: 1080), mirrored: true)
+    #expect(caption.hasPrefix("Preview · Mirrored · " + name))
+    #expect(caption.hasSuffix("1920 × 1080"))
   }
 }

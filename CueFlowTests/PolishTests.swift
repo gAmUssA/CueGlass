@@ -89,7 +89,7 @@ import Testing
     #expect(
       OperatorWindowController.previewCaption(
         screen: nil, size: CGSize(width: 1280, height: 720), mirrored: false)
-        == "Present preview · Local 1280 × 720 · exact present layout, scaled · shown unmirrored")
+        == "Local Preview · Unmirrored · 1280 × 720")
   }
 
   @Test func operatorScreenAlertUsesStopPresenting() {

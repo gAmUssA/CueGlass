@@ -429,7 +429,9 @@ private final class MemoryDefaults: UserDefaults {
 
   private func place(_ window: NSWindow, _ placement: Placement) {
     guard let visible = window.screen?.visibleFrame else { return }
-    let width = min(1100, visible.width - 40)
+    // Exercise the persistent inspector. A narrow window presents a popover
+    // instead and never moves the toolbar items.
+    let width = min(1280, max(OperatorWindowController.inspectorMinimumWidth, visible.width - 40))
     let height = min(700, visible.height - 40)
     let top = placement == .flush ? visible.maxY : visible.maxY - 300
     window.setFrame(

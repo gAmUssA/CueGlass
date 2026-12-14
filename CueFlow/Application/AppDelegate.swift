@@ -161,6 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         name: name, object: nil)
     }
     let view = menu("View")
+    add(view, "Enter Focus Mode", #selector(toggleFocusMode), target: self)
+    view.addItem(.separator())
     add(view, "Focus Preview", #selector(focusPreview), target: self)
     add(view, "Focus Playback Controls", #selector(focusPlaybackControls), target: self)
     add(
@@ -201,6 +203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     case #selector(saveCloudAction), #selector(downloadAction), #selector(refreshCloudAction):
       return hasCloudCommands && controller != nil
     case #selector(welcomeTourAction): return Self.welcomeTourEnabled(controller)
+    case #selector(toggleFocusMode):
+      let inFocus = controller?.isFocusMode == true
+      menuItem.title = inFocus ? "Exit Focus Mode" : "Enter Focus Mode"
+      return inFocus || readable
     case #selector(toggleInspector):
       menuItem.title = controller?.isInspectorVisible == true ? "Hide Inspector" : "Show Inspector"
       return controller != nil
@@ -281,6 +287,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   }
   @objc func floatingAction() { current?.floatingAction() }
   @objc func cameraDockAction() { current?.cameraDockAction() }
+  @objc func toggleFocusMode() {
+    guard let owner = current else { return }
+    owner.window?.makeKeyAndOrderFront(nil)
+    owner.toggleFocusMode()
+  }
   @objc func toggleInspector() { current?.toggleInspector() }
   @objc func findInScript(_ sender: NSMenuItem) {
     guard let owner = current else { return }
@@ -361,14 +372,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
               controller.refresh()
             }
             for (width, height) in [(1280.0, 800.0), (1002, 800), (980, 640)] {
-              controller.inspectorItem?.isCollapsed = width < 1002
+              controller.inspectorItem?.isCollapsed =
+                width < OperatorWindowController.inspectorMinimumWidth
               try await Task.sleep(for: .milliseconds(100))
               var frame = window.frame
               frame.size = CGSize(width: width, height: height)
               window.setFrame(frame, display: true)
               controller.windowDidResize(
                 Notification(name: NSWindow.didResizeNotification, object: window))
-              if width >= 1002 { controller.inspectorItem?.isCollapsed = false }
+              if width >= OperatorWindowController.inspectorMinimumWidth {
+                controller.inspectorItem?.isCollapsed = false
+              }
               controller.balancePanes()
               NSApp.activate(ignoringOtherApps: true)
               window.makeKeyAndOrderFront(nil)

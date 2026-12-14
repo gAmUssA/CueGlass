@@ -142,6 +142,10 @@ private enum CameraDockReturnSurface {
       controller?.hideOutput()
       return true
     }
+    if event.keyCode == 53, controller?.isFocusMode == true {
+      controller?.toggleFocusMode()
+      return true
+    }
     return super.performKeyEquivalent(with: event)
   }
   override func orderOut(_ sender: Any?) {
@@ -325,6 +329,14 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   let splitController = NSSplitViewController()
   var inspectorPopover: NSPopover?
   var inspectorItem: NSSplitViewItem?
+  static let inspectorMinimumWidth: CGFloat = 1150
+  private var balancing = false
+  private(set) var isFocusMode = false
+  let focusButton = NSButton(title: "Focus Mode", target: nil, action: nil)
+  let focusStopButton = NSButton(title: "Stop Take", target: nil, action: nil)
+  private var canFitInspector: Bool {
+    !isFocusMode && (window?.contentLayoutRect.width ?? 0) >= Self.inspectorMinimumWidth
+  }
   private var userCollapsedInspector = UserDefaults.standard.bool(forKey: "inspectorCollapsed")
   var editorWidthConstraint: NSLayoutConstraint?
   var inspectorWidthConstraint: NSLayoutConstraint?
@@ -346,10 +358,13 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     guard window?.isVisible == true else { return }
     tour.start(force: false)
   }
-  @objc func welcomeTourAction() { tour.start(force: true) }
+  @objc func welcomeTourAction() {
+    if isFocusMode { toggleFocusMode() }
+    tour.start(force: true)
+  }
   func handleTourKey(_ event: NSEvent) -> Bool { tourStorage?.handleKey(event) == true }
   var previewAspectConstraint: NSLayoutConstraint?
-  let previewCaption = NSTextField(labelWithString: "Present preview · Local 1280 × 720")
+  let previewCaption = NSTextField(labelWithString: "")
   lazy var editorBanner = NSHostingView(rootView: EditorTakeBanner(controller: self))
   var stageView = StudioSurface()
   var transportChrome = NSView()
@@ -506,6 +521,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     editorController.view = editorColumn
     let editorItem = NSSplitViewItem(viewController: editorController)
     editorItem.minimumThickness = 320
+    editorItem.canCollapse = true
+    editorItem.collapseBehavior = .useConstraints
+    editorItem.canCollapseFromWindowResize = false
     editorItem.holdingPriority = NSLayoutConstraint.Priority(480)
     let stage = NSViewController()
     stage.view = stageView
@@ -523,20 +541,38 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     preview.layer?.cornerRadius = 8
     preview.layer?.masksToBounds = true
     transportChrome = footer
-    previewCaption.font = .systemFont(ofSize: 11, weight: .medium)
+    footer.setContentHuggingPriority(.required, for: .vertical)
+    footer.setContentCompressionResistancePriority(.init(495), for: .vertical)
+    footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    previewCaption.font = .systemFont(ofSize: 13, weight: .medium)
     // The caption truncates before it widens the stage.
     previewCaption.lineBreakMode = .byTruncatingTail
     previewCaption.maximumNumberOfLines = 1
     previewCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    previewCaption.textColor = .secondaryLabelColor
     previewCaption.appearance = NSAppearance(named: .darkAqua)
+    previewCaption.textColor = .labelColor
+    focusButton.action = #selector(toggleFocusMode)
+    focusStopButton.action = #selector(stopTakeAction)
+    focusStopButton.isHidden = true
+    focusStopButton.toolTip = "End playback and return to editing."
+    let focusControls = NSStackView(views: [focusStopButton, focusButton])
+    focusControls.appearance = NSAppearance(named: .darkAqua)
+    for button in [focusButton, focusStopButton] {
+      button.target = self
+      button.bezelStyle = .rounded
+      button.controlSize = .small
+      button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+    focusButton.toolTip = "Enlarge the preview by hiding the script and inspector."
     let aspect = preview.heightAnchor.constraint(
       equalTo: preview.widthAnchor, multiplier: 9.0 / 16.0)
     previewAspectConstraint = aspect
     let preferredPreviewWidth = preview.widthAnchor.constraint(
       equalTo: stageView.widthAnchor, constant: -32)
-    preferredPreviewWidth.priority = .defaultHigh
-    for view in [bar, preview, previewCaption, footer] {
+    // Scale inside the existing window before asking a side pane or the
+    // window itself to grow. Live notices and Focus Mode must fit in place.
+    preferredPreviewWidth.priority = .init(470)
+    for view in [bar, preview, previewCaption, focusControls, footer] {
       view.translatesAutoresizingMaskIntoConstraints = false
       stageView.addSubview(view)
     }
@@ -546,22 +582,24 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       // Keep the readout clear of the inspector split column's native divider,
       // which can extend several points into the stage on newer macOS releases.
       bar.trailingAnchor.constraint(equalTo: stageView.trailingAnchor, constant: -8),
-      bar.heightAnchor.constraint(equalToConstant: 56),
+      bar.heightAnchor.constraint(equalToConstant: 64),
       footer.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
       footer.trailingAnchor.constraint(equalTo: stageView.trailingAnchor),
-      footer.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
+      footer.topAnchor.constraint(equalTo: focusControls.bottomAnchor, constant: 2),
+      footer.bottomAnchor.constraint(lessThanOrEqualTo: stageView.bottomAnchor),
       footer.heightAnchor.constraint(greaterThanOrEqualToConstant: 82),
-      preview.topAnchor.constraint(greaterThanOrEqualTo: bar.bottomAnchor, constant: 16),
-      preview.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 16),
+      preview.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
       aspect,
-      previewCaption.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 10),
-      previewCaption.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-      previewCaption.trailingAnchor.constraint(lessThanOrEqualTo: preview.trailingAnchor),
+      focusControls.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 12),
+      focusControls.trailingAnchor.constraint(equalTo: stageView.trailingAnchor, constant: -16),
+      previewCaption.centerYAnchor.constraint(equalTo: focusControls.centerYAnchor),
+      previewCaption.leadingAnchor.constraint(equalTo: stageView.leadingAnchor, constant: 16),
+      previewCaption.trailingAnchor.constraint(
+        lessThanOrEqualTo: focusControls.leadingAnchor, constant: -10),
       preferredPreviewWidth,
       preview.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
       preview.leadingAnchor.constraint(greaterThanOrEqualTo: stageView.leadingAnchor, constant: 16),
       preview.trailingAnchor.constraint(lessThanOrEqualTo: stageView.trailingAnchor, constant: -16),
-      preview.bottomAnchor.constraint(lessThanOrEqualTo: footer.topAnchor, constant: -32),
     ])
     let stageItem = NSSplitViewItem(viewController: stage)
     stageItem.minimumThickness = 420
@@ -787,6 +825,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     render()
     refresh()
     if returningToEditor, !controlsClosing {
+      if isFocusMode { toggleFocusMode() }
       window?.makeFirstResponder(editor)
       if let selection = editingSelection, NSMaxRange(selection) <= editor.string.utf16.count {
         editor.setSelectedRange(selection)
@@ -1296,6 +1335,10 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.active = session.state != .idle
     state.empty = !state.active && !script.hasReadableSource
     state.canInsertSample = script.source.length == 0
+    focusButton.isEnabled = !state.empty || isFocusMode
+    focusStopButton.isHidden = !isFocusMode || !state.active
+    preview.showsEmptyState = state.empty && !state.calibrating
+    if state.empty && isFocusMode && !controlsClosing { toggleFocusMode() }
     state.running = session.state == .running || session.state == .countingDown
     state.pending = session.pendingRevision
     state.action = session.transportAction
@@ -1449,16 +1492,37 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     let dockLive = floating?.isCameraDock == true
     preview.reflection.horizontal = state.calibrated && state.horizontal && !dockLive
     preview.reflection.vertical = state.calibrated && state.vertical && !dockLive
-    preview.reflection.viewport.hidesReadingGuide = state.calibrated && dockLive
+    preview.reflection.viewport.hidesReadingGuide =
+      preview.showsEmptyState || (state.calibrated && dockLive)
     preview.reflection.viewport.updateReadingGuideVisibility()
     updatePreviewCaption()
   }
 
   private func updatePreviewCaption() {
-    previewCaption.stringValue = Self.previewCaption(
-      screen: output?.window?.screen?.localizedName ?? floating?.window?.screen?.localizedName,
-      size: session.logicalSize,
-      mirrored: preview.reflection.horizontal || preview.reflection.vertical)
+    let mirrored = preview.reflection.horizontal || preview.reflection.vertical
+    let screen = output?.window?.screen?.localizedName ?? floating?.window?.screen?.localizedName
+    let destination =
+      output != nil
+      ? (screen ?? "Display")
+      : cameraDock != nil ? "Camera Dock" : floating == nil ? nil : "Floating Window"
+    let live = output?.reflection ?? floating?.reflection
+    let liveMirror = live.map { $0.horizontal || $0.vertical }
+    var caption = Self.previewCaption(
+      screen: destination, size: session.logicalSize, mirrored: mirrored)
+    if let liveMirror, liveMirror != mirrored {
+      caption =
+        "Preview · \(mirrored ? "Mirrored" : "Unmirrored") · Output \(liveMirror ? "mirrored" : "unmirrored")"
+    }
+    previewCaption.stringValue = caption
+    var details = [caption]
+    if let screen, screen != destination { details.append(screen) }
+    if liveMirror != nil && liveMirror != mirrored, let destination {
+      details.append(destination)
+      details.append("\(Int(session.logicalSize.width)) × \(Int(session.logicalSize.height))")
+    }
+    details.append("Scaled to fit. Line breaks match the prompt.")
+    previewCaption.toolTip = details.joined(separator: "\n")
+    previewCaption.setAccessibilityHelp(previewCaption.toolTip)
   }
   static let unnamedPresentSurface = "Present"
   static let presentDisplayDisconnectedRetained =
@@ -1466,11 +1530,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   static let presentingStoppedRetained = "Presenting stopped — position retained"
   static let presentDisplayDisconnectedChoose =
     "Present display disconnected — choose a display"
-  /// The stage caption follows the Quiet Studio board: what the stage shows, which display,
-  /// the exact logical size, and whether the operator sees it mirrored.
   static func previewCaption(screen: String?, size: CGSize, mirrored: Bool) -> String {
-    "Present preview · \(screen ?? "Local") \(Int(size.width)) × \(Int(size.height))"
-      + " · exact present layout, scaled · shown \(mirrored ? "mirrored" : "unmirrored")"
+    let orientation = mirrored ? "Mirrored" : "Unmirrored"
+    let title =
+      screen.map { "Preview · \(orientation) · \($0)" } ?? "Local Preview · \(orientation)"
+    return title + " · \(Int(size.width)) × \(Int(size.height))"
   }
   func loadLatest() {
     perform {
@@ -1949,6 +2013,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   func windowWillClose(_ notification: Notification) {
     controlsClosing = true
+    inspectorPopover?.close()
     renderGeneration += 1
     tourStorage?.end()
     progressTimer?.invalidate()
@@ -2638,45 +2703,69 @@ extension OperatorWindowController {
   var isInspectorVisible: Bool {
     inspectorItem?.isCollapsed == false || inspectorPopover?.isShown == true
   }
-  @objc func toggleInspector() {
-    guard let item = inspectorItem, let window else { return }
-    if item.isCollapsed, window.frame.width < 1002, let screen = window.screen {
-      if screen.visibleFrame.width < 1002, let content = window.contentView {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentSize = CGSize(width: 300, height: min(640, screen.visibleFrame.height - 60))
-        popover.contentViewController = NSHostingController(
-          rootView: OperatorControls(state: state, controller: self))
-        inspectorPopover = popover
-        popover.show(
-          relativeTo: CGRect(
-            x: content.bounds.maxX - 32, y: content.bounds.maxY - 32, width: 24, height: 24),
-          of: content, preferredEdge: .minX)
-        return
-      }
-      var frame = window.frame
-      frame.size.width = min(1002, screen.visibleFrame.width)
-      window.setFrame(FrameClamp.clamp(frame, to: screen.visibleFrame), display: true)
-    }
-    inspectorWidthConstraint?.isActive = item.isCollapsed
-    item.isCollapsed.toggle()
-    userCollapsedInspector = item.isCollapsed
+  @objc func toggleFocusMode() {
+    guard !controlsClosing, isFocusMode || !state.empty else { return }
+    inspectorPopover?.close()
+    tourStorage?.end()
+    isFocusMode.toggle()
+    focusStopButton.isHidden = !isFocusMode || !state.active
+    focusButton.title = isFocusMode ? "Exit Focus Mode" : "Focus Mode"
+    focusButton.toolTip =
+      isFocusMode
+      ? "Bring the script and inspector back. Escape also exits when no output is live."
+      : "Enlarge the preview by hiding the script and inspector."
     balancePanes()
-    if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
-      UserDefaults.standard.set(item.isCollapsed, forKey: "inspectorCollapsed")
-    }
+    focusPreview()
   }
-  func balancePanes() {
-    guard let window else { return }
-    let width = window.contentLayoutRect.width
-    if width < 1002, inspectorItem?.isCollapsed == false {
-      inspectorWidthConstraint?.isActive = false
-      inspectorItem?.isCollapsed = true
+
+  @objc func toggleInspector() {
+    guard let window, let content = window.contentView else { return }
+    if let inspectorPopover, inspectorPopover.isShown {
+      inspectorPopover.close()
+      return
     }
-    inspectorWidthConstraint?.isActive = inspectorItem?.isCollapsed == false
-    let inspectorWidth = inspectorItem?.isCollapsed == true ? 0.0 : (width >= 1100 ? 280.0 : 260.0)
-    editorWidthConstraint?.constant = min(420, max(320, width - inspectorWidth - 422))
-    inspectorWidthConstraint?.constant = inspectorWidth > 0 ? inspectorWidth : 280
+    if !canFitInspector {
+      let anchor = window.toolbar?.items.first { $0.itemIdentifier.rawValue == "inspector" }?.view
+      let popover = NSPopover()
+      popover.behavior = .transient
+      let available = window.screen?.visibleFrame.height ?? 700
+      popover.contentSize = CGSize(width: 310, height: min(640, available - 90))
+      popover.contentViewController = NSHostingController(
+        rootView: OperatorControls(state: state, controller: self))
+      inspectorPopover = popover
+      if let anchor, anchor.window === window {
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+      } else {
+        let rect = CGRect(
+          x: content.bounds.maxX - 32, y: content.bounds.midY, width: 24, height: 24)
+        popover.show(relativeTo: rect, of: content, preferredEdge: .minX)
+      }
+      return
+    }
+    userCollapsedInspector = inspectorItem?.isCollapsed == false
+    OperatorPreferences.store(userCollapsedInspector, key: "inspectorCollapsed")
+    balancePanes()
+  }
+
+  func balancePanes() {
+    guard !controlsClosing, !balancing, let window, let inspectorItem,
+      let editorItem = splitController.splitViewItems.first
+    else { return }
+    balancing = true
+    defer { balancing = false }
+    let width = window.contentLayoutRect.width
+    let showInspector = canFitInspector && !userCollapsedInspector
+    if canFitInspector, inspectorPopover?.isShown == true { inspectorPopover?.close() }
+    if !showInspector { inspectorWidthConstraint?.isActive = false }
+    if isFocusMode { editorWidthConstraint?.isActive = false }
+    if editorItem.isCollapsed != isFocusMode { editorItem.isCollapsed = isFocusMode }
+    if inspectorItem.isCollapsed == showInspector { inspectorItem.isCollapsed = !showInspector }
+    let editorWidth =
+      width < Self.inspectorMinimumWidth
+      ? (width * 0.34).rounded() : (showInspector ? width - 830 : 420)
+    editorWidthConstraint?.constant = min(420, max(320, editorWidth))
+    editorWidthConstraint?.isActive = !isFocusMode
+    inspectorWidthConstraint?.isActive = showInspector
     window.contentView?.layoutSubtreeIfNeeded()
   }
 
@@ -2690,6 +2779,7 @@ extension OperatorWindowController {
     window?.makeFirstResponder(editor)
   }
   @objc func findInScript(_ sender: NSMenuItem) {
+    if isFocusMode { toggleFocusMode() }
     window?.makeFirstResponder(editor)
     editor.performTextFinderAction(sender)
   }
@@ -2727,6 +2817,7 @@ extension OperatorWindowController {
   }
   @objc func returnToCurrentLine() {
     guard state.active, !session.pendingRevision else { return }
+    if isFocusMode { toggleFocusMode() }
     state.browsingScript = false
     if let offset = authoritative.captureAnchor()?.utf16Offset {
       editor.scrollRangeToVisible(
@@ -2748,11 +2839,6 @@ extension OperatorWindowController {
     }
   }
   func windowDidResize(_ notification: Notification) {
-    if let window, window.contentLayoutRect.width >= 1002, !userCollapsedInspector,
-      inspectorItem?.isCollapsed == true
-    {
-      inspectorItem?.isCollapsed = false
-    }
     balancePanes()
   }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

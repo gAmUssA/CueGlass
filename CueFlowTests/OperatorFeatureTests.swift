@@ -57,7 +57,7 @@ import Testing
   init() { _ = NSApplication.shared }
   private func settle(_ controller: OperatorWindowController) async {
     for _ in 0..<2000 {
-      if !controller.session.measuring { return }
+      if !controller.session.measuring && !controller.state.measuringPreview { return }
       await withCheckedContinuation { continuation in
         DispatchQueue.main.async { continuation.resume() }
       }
@@ -1297,7 +1297,7 @@ import Testing
     c.reflect()
     #expect(c.preview.reflection.horizontal)
     #expect(!c.preview.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown mirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · Mirrored"))
 
     c.showCameraDock()
     let dock = try #require(c.cameraDock)
@@ -1310,7 +1310,7 @@ import Testing
     #expect(dock.reflection.viewport.guide.isHidden)
     #expect(c.preview.reflection.horizontal == dock.reflection.horizontal)
     #expect(c.preview.reflection.viewport.guide.isHidden == dock.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown unmirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Preview · Unmirrored · Camera Dock"))
     #expect(c.state.horizontal)
 
     c.stopPresenting()
@@ -1318,7 +1318,7 @@ import Testing
     #expect(c.cameraDock == nil)
     #expect(c.preview.reflection.horizontal)
     #expect(!c.preview.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown mirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · Mirrored"))
 
     // Without calibration the preview never mirrors and keeps its guide, Dock or not.
     c.state.calibrated = false
@@ -1680,7 +1680,7 @@ import Testing
     #expect(c.state.status == "Camera Dock stopped — position retained")
     #expect(c.preview.placementMapView.isHidden)
     #expect(c.preview.placementMapView.map?.caption == expandedMap.caption)
-    #expect(c.previewCaption.stringValue.contains("Present preview · Local "))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · "))
     #expect(
       abs(
         Double(c.previewAspectConstraint?.multiplier ?? 0) - previewSize.height / previewSize.width)
@@ -3183,7 +3183,7 @@ import Testing
     let contentView = try #require(operatorWindow.contentView)
     let speedField = try #require(
       descendants(of: contentView).compactMap { $0 as? NSTextField }
-        .first { $0.placeholderString == "LPM" })
+        .first { $0.placeholderString == "Speed" })
     #expect(operatorWindow.makeFirstResponder(speedField))
     let speedBeforeEdit = c.state.speed
     let up = try #require(
@@ -3980,7 +3980,7 @@ import Testing
     let controller = OperatorWindowController(document: doc)
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     window.contentView?.layoutSubtreeIfNeeded()
     #expect(abs((controller.editor.enclosingScrollView?.frame.width ?? 0) - 420) < 2)
@@ -4655,7 +4655,7 @@ extension OperatorFeatureTests {
       return content.fittingSize.width
     }
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     content.layoutSubtreeIfNeeded()
     #expect(window.minSize.width == 980)
@@ -4669,12 +4669,18 @@ extension OperatorFeatureTests {
     #expect(dragMinimum() <= 980)
     window.setFrame(CGRect(x: 100, y: 100, width: 1002, height: 800), display: false)
     controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+    #expect(controller.inspectorItem?.isCollapsed == true)
+    #expect(controller.preview.frame.width >= 540)
+    window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
+    controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
     #expect(controller.inspectorItem?.isCollapsed == false)
     controller.toggleInspector()
     #expect(controller.inspectorItem?.isCollapsed == true)
-    window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
-    #expect(controller.inspectorItem?.isCollapsed == true)
+    for width in [980.0, 1280.0] {
+      window.setFrame(CGRect(x: 100, y: 100, width: width, height: 800), display: false)
+      controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+      #expect(controller.inspectorItem?.isCollapsed == true)
+    }
   }
 
   @Test func nativeChromeLeavesFirstRowsUncovered() throws {
@@ -4684,7 +4690,7 @@ extension OperatorFeatureTests {
     defer { controller.close() }
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     let content = try #require(window.contentView)
     content.layoutSubtreeIfNeeded()

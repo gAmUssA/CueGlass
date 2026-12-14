@@ -398,9 +398,8 @@ struct StageFooter: View {
             .foregroundStyle(.secondary)
           VStack(alignment: .leading, spacing: 2) {
             if state.pending {
-              Text("A newer version of this script is available.").font(.system(size: 12))
-              Text("The current take is unchanged until you load it.")
-                .font(.body).foregroundStyle(Color(white: 0.8))
+              Text("A newer script is available. This take stays unchanged until you load it.")
+                .font(.body).fixedSize(horizontal: false, vertical: true)
             }
             if let noticeStatus {
               Text(noticeStatus).font(.body).fixedSize(horizontal: false, vertical: true)
@@ -419,11 +418,13 @@ struct StageFooter: View {
           RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.1))))
       }
-      Text(paceHint)
-        .font(.body).foregroundStyle(Color(white: 0.8))
-        .fixedSize(horizontal: false, vertical: true)
-        .help("Click the preview to use pace shortcuts. Steps are in lines per minute.")
-        .opacity(state.secondaryControlsHidden ? 0 : 1)
+      if !state.pending && !state.hasNotice && state.voiceState.microphoneLabel == nil {
+        Text(paceHint)
+          .font(.body).foregroundStyle(Color(white: 0.8))
+          .fixedSize(horizontal: false, vertical: true)
+          .help("Click the preview to use pace shortcuts. Steps are in lines per minute.")
+          .opacity(state.secondaryControlsHidden ? 0 : 1)
+      }
     }.padding(16).foregroundStyle(.primary).environment(\.colorScheme, .dark)
   }
 }
@@ -484,6 +485,10 @@ struct StageFooter: View {
     }
     if chord.key == "escape", controller.output != nil || controller.floating != nil {
       controller.hideOutput()
+      return true
+    }
+    if chord.key == "escape", controller.isFocusMode {
+      controller.toggleFocusMode()
       return true
     }
     if window.firstResponder is ActionButton, ["space", "return"].contains(chord.key) {
