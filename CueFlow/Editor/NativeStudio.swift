@@ -162,8 +162,12 @@ struct ScriptTools: View {
             .disabled(!state.canInsertSample)
           Spacer()
         } else {
-          Text("\(state.wordCount) \(state.wordCount == 1 ? "word" : "words")")
-            .foregroundStyle(.secondary).monospacedDigit()
+          if state.measuringPreview {
+            Text("Updating…").foregroundStyle(.secondary)
+          } else {
+            Text("\(state.wordCount) \(state.wordCount == 1 ? "word" : "words")")
+              .foregroundStyle(.secondary).monospacedDigit()
+          }
           Spacer(minLength: 6)
           if !state.active {
             Button("Start Here") { controller?.startHere() }
@@ -378,6 +382,15 @@ struct StageFooter: View {
       if state.calibrating {
         HStack {
           Text("Calibration pattern").font(.headline)
+          if let count = controller?.calibrationLineEstimate {
+            Text(
+              count == 0
+                ? "Less than one line" : count == 1 ? "About one line" : "About \(count) lines"
+            )
+            .help(
+              "Estimated from the prompt font and line spacing. Paragraph gaps and larger words can reduce the number of visible lines."
+            )
+          }
           Spacer()
           Button("Done") { controller?.endCalibration() }
         }
@@ -398,8 +411,12 @@ struct StageFooter: View {
             .foregroundStyle(.secondary)
           VStack(alignment: .leading, spacing: 2) {
             if state.pending {
-              Text("A newer script is available. This take stays unchanged until you load it.")
-                .font(.body).fixedSize(horizontal: false, vertical: true)
+              Text(
+                state.running
+                  ? "A newer script is available. Pause to load it."
+                  : "A newer script is available. This take stays unchanged until you load it."
+              )
+              .font(.body).fixedSize(horizontal: false, vertical: true)
             }
             if let noticeStatus {
               Text(noticeStatus).font(.body).fixedSize(horizontal: false, vertical: true)
@@ -411,14 +428,29 @@ struct StageFooter: View {
               .accessibilityLabel("Load Latest")
           } else if state.blockedByOtherScript {
             Button("Show Active Script") { controller?.showActiveScript() }.controlSize(.small)
-          } else if state.active && !state.running {
+          } else if state.active && !state.running && !state.timerPending {
             Button(state.action.rawValue) { controller?.toggle() }.controlSize(.small)
           }
         }.padding(10).background(
           RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.1))))
       }
-      if !state.pending && !state.hasNotice && state.voiceState.microphoneLabel == nil {
+      if state.timerPending {
+        HStack {
+          Spacer()
+          Button("Cancel Timing") { controller?.turnOffTimedScrolling() }.controlSize(.small)
+        }
+      } else if let duration = state.timedDuration {
+        HStack {
+          Label("Finish in \(TakeReadout.stamp(duration))", systemImage: "timer")
+            .monospacedDigit()
+            .accessibilityLabel("Timed Scrolling")
+            .accessibilityValue(TakeReadout.spoken(TakeReadout.seconds(duration)))
+          Spacer()
+          Button("Turn Off") { controller?.turnOffTimedScrolling() }
+            .controlSize(.small).accessibilityLabel("Turn Off Timed Scrolling")
+        }
+      } else if !state.pending && !state.hasNotice && state.voiceState.microphoneLabel == nil {
         Text(paceHint)
           .font(.body).foregroundStyle(Color(white: 0.8))
           .fixedSize(horizontal: false, vertical: true)

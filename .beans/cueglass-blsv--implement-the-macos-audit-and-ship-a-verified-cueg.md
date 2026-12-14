@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T14:53:14Z
+updated_at: 2026-12-14T15:08:08Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -37,3 +37,5 @@ B24. Added Focus Mode with a direct Stop Take button, compact inspector and a sh
 A03 and A06. The floating panel now uses a native close button, a compact percentage slider and the real transport verb. Controls avoid the guide on 320 × 180 and reflected windows. Countdown digits have a dark backing, and About uses the LICENSE attribution. Five focused native tests passed. Disabling app restoration in the probe removed a blocking alert and confirmed the default native red button, mouse events, accessibility press and Escape all pause and return to local preview. Rechecked both floating click-through states and Camera Dock.
 
 Measured an optimized arm64 ReleaseLocal host with testability enabled. With a settled 100,000-word preview the three-run median for Play fell from 480.5 to 2.4 ms for short paragraphs and from 240.5 to 3.7 ms for one paragraph. Reuse requires the same source revision, attributed contents, style and logical size and a finished local measurement. First layout and dense edits remain slower. Added exact Unicode offset and fast Play coverage. 227 native tests passed.
+
+Final operator run. Kept the timed target and Turn Off visible outside the inspector, suggested achievable seconds, avoided duplicate revision messages, and added a line estimate to calibration. Interleaved display updates with multi-file drops after reproducing a stall. Four follow-up app runs kept the same take playing through import and Save cancellation. Autosave during calibration preserved the file bytes. Full suite passed 229 native and 144 core tests. Checked light and dark appearance and guide position with synthetic scripts.

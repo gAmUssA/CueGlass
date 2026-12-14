@@ -110,6 +110,8 @@ struct ImportResult {
         guard url.isFileURL, ["cueflow", "txt", "rtf"].contains(url.pathExtension.lowercased())
         else { throw ImportError.unsupported }
         try await open(url)
+      } catch is CancellationError {
+        break
       } catch CocoaError.userCancelled {
         continue
       } catch let error as NSError {

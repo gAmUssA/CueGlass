@@ -26,9 +26,9 @@ public enum TimedScrollError: Error, LocalizedError, Equatable {
     case .atEnd: "Already at the end. Restart or seek back before setting a duration."
     case .unrepresentable:
       "This script and duration exceed the safe calculation range. Choose a shorter script or adjust the reading position."
-    case .tooSlow: "This duration needs less than 2 lines/min. Choose a shorter duration."
+    case .tooSlow: "This time would put the pace below 2 lines/min."
     case .tooFast(let needed, let maximum):
-      "Needs \(Self.integerText(needed, roundUp: true)) lines/min; maximum is \(Self.integerText(maximum)). Choose a longer duration."
+      "This time requires \(Self.integerText(needed, roundUp: true)) lines/min. The maximum is \(Self.integerText(maximum))."
     }
   }
   private static func integerText(_ value: Double, roundUp: Bool = false) -> String {

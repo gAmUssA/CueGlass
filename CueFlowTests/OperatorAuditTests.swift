@@ -84,6 +84,22 @@ struct OperatorAuditTests {
     #expect(disk.source.string == edited)
   }
 
+  @Test func calibrationEstimatesLinesForTheDestination() {
+    let c = makeOperator()
+    defer { c.close() }
+    let advance = PresentationFont.lineAdvance(c.state.style)
+    c.session.logicalSize.height = 6.5 * advance
+    c.calibration()
+    #expect(c.calibrationLineEstimate == 6)
+    c.session.logicalSize.height = 3.25 * advance
+    #expect(c.calibrationLineEstimate == 3)
+    c.state.style.lineHeightMultiplier *= 1.5
+    #expect(c.calibrationLineEstimate == 2)
+    c.session.logicalSize.height = advance
+    #expect(c.calibrationLineEstimate == 0)
+    c.endCalibration()
+  }
+
   @Test func calibrationCannotBeWrittenIntoTheDocument() throws {
     let c = makeOperator()
     defer { c.close() }
@@ -175,7 +191,8 @@ struct OperatorAuditTests {
       c.toggle()
       let take = try #require(c.session.snapshot)
       c.script.replaceSource(NSAttributedString(string: "  \n"))
-      #expect(c.session.pendingRevision)
+      #expect(c.session.pendingRevision && c.state.pending)
+      #expect(!c.state.hasNotice)
       c.toggle()
       #expect(c.session.state == .paused)
       #expect(c.editor.currentTakeOffset == nil || c.editor.string == original)
@@ -304,6 +321,7 @@ extension OperatorAuditTests {
       #expect(c.session.state == .idle && c.editor.isEditable)
       #expect(c.session.timedDuration == nil && c.pendingTimedDuration == nil)
       #expect(c.state.status.contains("maximum"))
+      #expect(c.state.status.contains("Choose ") && c.state.status.contains("seconds"))
       #expect(!c.state.status.contains("when ready"))
       #expect(PresentationCoordinator.shared.owner !== c)
     }
@@ -786,6 +804,10 @@ extension OperatorAuditTests {
     await settle(c)
     #expect(c.session.timedDuration == 60)
     #expect(c.readout.remaining == "1:00")
+    #expect(c.readout.status == "Paused · Timed" && !c.state.hasNotice)
+    c.toggle()
+    #expect(c.readout.status == "Playing · Timed" && c.state.timedDuration == 60)
+    c.toggle()
     #expect(c.readout.pace.contains("lines/min"))
     #expect(c.readout.values.estimatedWPM != nil)
     let end = try #require(c.session.timeline.upperBound)

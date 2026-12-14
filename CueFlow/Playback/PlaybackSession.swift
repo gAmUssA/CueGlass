@@ -41,6 +41,9 @@ enum TransportAction: String {
   var message: String {
     get {
       if let notice { return notice }
+      if timedDuration != nil, state == .paused || state == .running {
+        return "Timed Scrolling enabled"
+      }
       switch state {
       case .idle: return "Ready"
       case .paused: return "Paused"
@@ -377,7 +380,7 @@ enum TransportAction: String {
     if wasFollowing {
       try start(at: transitionTime)
     }
-    message = "Timed Scrolling enabled"
+    notice = nil
     onChange?()
   }
   func disableTimed(restoring pace: Double) throws {
@@ -400,7 +403,6 @@ enum TransportAction: String {
   func changed(_ doc: ScriptDocument) {
     if let snapshot, snapshot.revision != doc.revision {
       pendingRevision = true
-      message = "Newer version available — pause and Load Latest"
       onChange?()
     }
   }

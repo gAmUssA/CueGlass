@@ -998,7 +998,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     let minimum = ceil(range.lowerBound)
     let maximum = floor(range.upperBound)
     guard minimum <= maximum else { return "Choose a shorter passage or adjust the maximum pace." }
-    return "Choose \(TakeReadout.stamp(minimum)) to \(TakeReadout.stamp(maximum)) at this layout."
+    if minimum == maximum { return "Choose \(Int(minimum)) s." }
+    return "Choose \(Int(minimum).formatted()) to \(Int(maximum).formatted()) seconds."
   }
   private func canBeginTake() -> Bool {
     guard session.snapshot == nil && !script.hasReadableSource else { return true }
@@ -1578,6 +1579,12 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       refresh()
     }
   }
+  /// Nominal capacity of the chosen destination. Paragraph gaps and mixed
+  /// font sizes in the script can reduce the number of full lines in view.
+  var calibrationLineEstimate: Int {
+    let advance = PresentationFont.lineAdvance(state.style)
+    return Int(session.logicalSize.height / max(1, advance))
+  }
   func calibration() {
     if state.calibrating {
       endCalibration()
@@ -1990,6 +1997,15 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     Task { @MainActor [weak self] in
       var latest: OperatorWindowController?
       let failures = await ScriptDrop.open(urls) { url in
+        if latest != nil, let live = PresentationCoordinator.shared.owner, live.state.running {
+          // Opening a window can finish synchronously. Give the display link a
+          // frame between windows, with a bound for hidden or blocked displays.
+          let previous = live.session.lastPresentedTarget
+          for _ in 0..<6 {
+            guard live.state.running, live.session.lastPresentedTarget == previous else { break }
+            try await Task.sleep(for: .milliseconds(10))
+          }
+        }
         let (document, _) = try await NSDocumentController.shared.openDocument(
           withContentsOf: url, display: true)
         latest = document.windowControllers.compactMap { $0 as? OperatorWindowController }.first
@@ -2626,7 +2642,11 @@ extension OperatorWindowController {
         }
       }
     }
-    if session.timeline.direction == .reverse { next.status += " · Reverse" }
+    if session.timeline.direction == .reverse {
+      next.status += " · Reverse"
+    } else if session.timedDuration != nil {
+      next.status += " · Timed"
+    }
     let pace = state.empty || measuring ? state.speed : session.effectiveLPM
     next.effectivePace = pace
     next.paceLimited =

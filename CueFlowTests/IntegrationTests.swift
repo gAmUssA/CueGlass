@@ -466,6 +466,16 @@ extension IntegrationTests {
 }
 
 extension IntegrationTests {
+  @Test func cancelledDropStopsBeforeTheNextDocument() async {
+    let files = ["First.txt", "Second.txt"].map { URL(fileURLWithPath: $0) }
+    var attempts = 0
+    let failures = await ScriptDrop.open(files) { _ in
+      attempts += 1
+      throw CancellationError()
+    }
+    #expect(attempts == 1 && failures.isEmpty)
+  }
+
   @Test func dropReportsEachFailureAndContinuesPastCancellation() async throws {
     let names = ["Opening.TXT", "Notes.pdf", "Cancel.rtf", "Broken.rtf", "Cues.cueflow", "End.txt"]
     let urls = names.map { root.appendingPathComponent($0) }
