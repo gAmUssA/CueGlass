@@ -24,7 +24,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>CueGlass prototype</string>
+	<string>© 2026 Viktor Gamov</string>
 	<key>CueFlowICloudContainerIdentifier</key>
 	<string>$(CUEFLOW_ICLOUD_CONTAINER)</string>
 	<key>CFBundleDocumentTypes</key>

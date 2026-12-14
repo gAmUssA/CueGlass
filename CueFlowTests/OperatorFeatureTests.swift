@@ -57,7 +57,7 @@ import Testing
   init() { _ = NSApplication.shared }
   private func settle(_ controller: OperatorWindowController) async {
     for _ in 0..<2000 {
-      if !controller.session.measuring { return }
+      if !controller.session.measuring && !controller.state.measuringPreview { return }
       await withCheckedContinuation { continuation in
         DispatchQueue.main.async { continuation.resume() }
       }
@@ -118,6 +118,7 @@ import Testing
           ?? "Paragraph \(index) alpha beta gamma delta epsilon"
       }.joined(separator: "\n"))
     let controller = OperatorWindowController(document: doc)
+    controller.confirmPresentation = { _ in .alertFirstButtonReturn }
     controller.session.clock = { 0 }
     controller.state.countdown = 5
     try controller.session.prepare(doc)
@@ -733,7 +734,7 @@ import Testing
         return disappearsDuringRecovery && recoveryReads == 1 ? [display] : []
       }
 
-      c.hideOutput()
+      c.returnFromCameraDock()
       c.preview.reflection.viewport.driver?.stop()
       #expect(c.output == nil && c.cameraDock == nil)
       #expect(!c.pendingPlay && !c.pendingResume)
@@ -769,7 +770,8 @@ import Testing
       footer.noticeStatus
         == "The newer script is still downloading. The current take was kept. Try Load Latest after download finishes."
     )
-    c.state.status = "Paused"
+    try c.session.pause()
+    c.refresh()
     #expect(footer.noticeStatus == nil)
   }
 
@@ -827,7 +829,7 @@ import Testing
         #expect(c.session.state == .running)
         #expect(!c.state.cameraDockReady)
 
-        c.hideOutput()
+        c.returnFromCameraDock()
         #expect(c.pendingResume, "return did not restore the source's running intent")
         c.floating?.reflection.viewport.driver?.authoritative = false
         c.output?.reflection.viewport.driver?.authoritative = false
@@ -841,30 +843,44 @@ import Testing
     }
   }
 
-  @Test func cameraDockFirstUseCalloutIsNonmodalAndAcknowledgementDismissesForSession() async throws
-  {
+  @Test func cameraDockAsksBeforeExposureAndRemembersOnlyAcceptance() async throws {
     let c = try await prepared()
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
-    c.state.selectedDisplay = display.selectionKey
-
+    c.selectDisplay(display.selectionKey)
+    c.showFloating()
+    c.authoritative.driver = nil
+    await settle(c)
+    c.state.countdown = 0
+    c.toggle()
+    let original = c.floating
+    var alerts = 0
+    c.confirmPresentation = { [weak c] alert in
+      alerts += 1
+      #expect(alert.buttons.map(\.title) == ["Open Camera Dock", "Cancel"])
+      #expect(
+        alert.informativeText.hasPrefix(
+          "This prompt may appear in full-screen shares and recordings."))
+      #expect(c?.cameraDock == nil)
+      #expect(c?.floating === original)
+      #expect(c?.session.state == .running)
+      return alerts == 1 ? .alertSecondButtonReturn : .alertFirstButtonReturn
+    }
     c.showCameraDock()
-    #expect(c.cameraDock != nil)
-    #expect(c.state.cameraDockFirstUseCalloutVisible)
-    #expect(NSApp.modalWindow == nil)
-    #expect(
-      OperatorWindowController.cameraDockCaptureDisclosure
-        == "The prompt may appear in screen recordings and full-display shares.")
+    #expect(alerts == 1 && c.floating === original)
+    #expect(c.session.state == .running && !c.state.dockLive)
+    c.execute(.cameraDock)
+    await settle(c)
+    #expect(c.cameraDock != nil && c.state.dockLive)
     #expect(c.preview.placementMapView.isHidden)
     #expect(c.preview.placementMapView.map?.caption.contains("CAMERA DOCK") == true)
-
-    c.acknowledgeCameraDockExplainer()
-    #expect(!c.state.cameraDockFirstUseCalloutVisible)
+    #expect(c.returnFromDockTitle == "Return to Floating Window and Resume")
     c.hideOutput()
     await settle(c)
     c.showCameraDock()
-    #expect(c.cameraDock != nil)
-    #expect(!c.state.cameraDockFirstUseCalloutVisible)
+    #expect(c.cameraDock != nil && c.state.dockLive)
+    #expect(alerts == 2)
+    #expect(c.returnFromDockTitle == "Return to Local Preview Paused")
     #expect(NSApp.modalWindow == nil)
   }
 
@@ -1281,7 +1297,7 @@ import Testing
     c.reflect()
     #expect(c.preview.reflection.horizontal)
     #expect(!c.preview.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown mirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · Mirrored"))
 
     c.showCameraDock()
     let dock = try #require(c.cameraDock)
@@ -1294,7 +1310,7 @@ import Testing
     #expect(dock.reflection.viewport.guide.isHidden)
     #expect(c.preview.reflection.horizontal == dock.reflection.horizontal)
     #expect(c.preview.reflection.viewport.guide.isHidden == dock.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown unmirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Preview · Unmirrored · Camera Dock"))
     #expect(c.state.horizontal)
 
     c.stopPresenting()
@@ -1302,7 +1318,7 @@ import Testing
     #expect(c.cameraDock == nil)
     #expect(c.preview.reflection.horizontal)
     #expect(!c.preview.reflection.viewport.guide.isHidden)
-    #expect(c.previewCaption.stringValue.hasSuffix("shown mirrored"))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · Mirrored"))
 
     // Without calibration the preview never mirrors and keeps its guide, Dock or not.
     c.state.calibrated = false
@@ -1376,6 +1392,7 @@ import Testing
     document.source = NSAttributedString(
       string: "North wind carries the lantern home.\nEast wind carries the harbor light.")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer {
       c.stop()
       c.close()
@@ -1663,7 +1680,7 @@ import Testing
     #expect(c.state.status == "Camera Dock stopped — position retained")
     #expect(c.preview.placementMapView.isHidden)
     #expect(c.preview.placementMapView.map?.caption == expandedMap.caption)
-    #expect(c.previewCaption.stringValue.contains("Present preview · Local "))
+    #expect(c.previewCaption.stringValue.hasPrefix("Local Preview · "))
     #expect(
       abs(
         Double(c.previewAspectConstraint?.multiplier ?? 0) - previewSize.height / previewSize.width)
@@ -1781,7 +1798,7 @@ import Testing
     expectOneSurface("preview")
   }
 
-  @Test func cameraDockExitRestoresPriorFloatingAndOutputSurfaces() async throws {
+  @Test func explicitReturnRestoresFloatingAndEscapeKeepsAPausedPreview() async throws {
     let c = try await prepared()
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
@@ -1796,7 +1813,7 @@ import Testing
     c.cameraDock?.reflection.viewport.driver?.stop()
     c.cameraDock?.reflection.viewport.driver = nil
     await settle(c)
-    c.stopPresenting()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.selectedPresentationSurface == "floating")
     #expect(c.floating?.isCameraDock == false)
@@ -1822,8 +1839,9 @@ import Testing
         isARepeat: false, keyCode: 53))
     #expect(CommandRouter.route(escape, window: dockWindow, controller: c))
     await settle(c)
-    #expect(c.selectedPresentationSurface == "output")
-    #expect(c.output != nil && c.floating == nil)
+    #expect(c.selectedPresentationSurface == "preview")
+    #expect(c.session.state == .paused)
+    #expect(c.output == nil && c.floating == nil)
     #expect(c.authoritative.captureAnchor()?.utf16Offset == outputAnchor.utf16Offset)
   }
 
@@ -1969,7 +1987,7 @@ import Testing
     c.screensChanged()
     #expect(c.cameraDock === dock)
 
-    c.stopPresenting()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.cameraDock == nil)
     #expect(c.output == nil)
@@ -2016,7 +2034,7 @@ import Testing
     #expect(dock.displayID == b.id)
     #expect(c.output == nil)
 
-    c.stopPresenting()
+    c.returnFromCameraDock()
     c.output?.reflection.viewport.driver?.stop()
     c.output?.reflection.viewport.driver = nil
     await settle(c)
@@ -2106,7 +2124,7 @@ import Testing
     c.toggle()
     await settle(c)
     #expect(session.state == .running)
-    c.hideOutput()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.selectedPresentationSurface == "preview")
     #expect(session.state == .running)
@@ -2966,7 +2984,7 @@ import Testing
     let accessibilityChildren = try #require(root.accessibilityChildren() as? [NSView])
     #expect(
       accessibilityChildren.compactMap { $0.accessibilityLabel() }
-        == ["Close Camera Dock", "Play or pause", "Adjust Camera Dock"])
+        == ["Close Camera Dock", "Play", "Adjust Camera Dock"])
     #expect(controls.closeButton.accessibilityRole() == .button)
     #expect(controls.playbackButton.accessibilityRole() == .button)
     #expect(controls.adjustButton.accessibilityRole() == .popUpButton)
@@ -3010,7 +3028,7 @@ import Testing
     #expect(panel.makeFirstResponder(panel.contentView))
     let commandEvent = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(CommandRouter.route(commandEvent, window: panel, controller: c))
@@ -3042,9 +3060,8 @@ import Testing
     appDelegate.buildMenu()
     defer { NSApp.mainMenu = previousMainMenu }
     let viewMenu = try #require(
-      NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
-    let cameraDockMenuItem = try #require(
-      viewMenu.items.first { $0.title == "Camera Dock" })
+      NSApp.mainMenu?.items.first { $0.title == "Present" }?.submenu)
+
     let display = try #require(DisplayDescriptor.all().first)
     c.state.selectedDisplay = display.selectionKey
     let operatorWindow = try #require(c.window)
@@ -3056,7 +3073,7 @@ import Testing
     CommandRouter.map = CommandMap()
     let shortcut = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: operatorWindow.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(CommandRouter.route(shortcut, window: operatorWindow, controller: c))
@@ -3066,8 +3083,10 @@ import Testing
     await settle(c)
     #expect(appDelegate.current === c)
     viewMenu.update()
-    #expect(cameraDockMenuItem.isEnabled)
-    #expect(appDelegate.validateMenuItem(cameraDockMenuItem))
+    let cameraDockMenuItem = try #require(viewMenu.items.first { $0.title == "Camera Dock" })
+    #expect(!cameraDockMenuItem.isEnabled)
+    #expect(cameraDockMenuItem.state == .on)
+    #expect(!appDelegate.validateMenuItem(cameraDockMenuItem))
     #expect(c.selectedPresentationSurface == "cameraDock")
 
     c.stopPresenting()
@@ -3164,7 +3183,7 @@ import Testing
     let contentView = try #require(operatorWindow.contentView)
     let speedField = try #require(
       descendants(of: contentView).compactMap { $0 as? NSTextField }
-        .first { $0.placeholderString == "LPM" })
+        .first { $0.placeholderString == "Speed" })
     #expect(operatorWindow.makeFirstResponder(speedField))
     let speedBeforeEdit = c.state.speed
     let up = try #require(
@@ -3277,6 +3296,7 @@ import Testing
       let document = ScriptDocument()
       document.source = NSAttributedString(string: "An idle take must remain idle.")
       let controller = OperatorWindowController(document: document)
+      controller.confirmPresentation = { _ in .alertFirstButtonReturn }
       defer {
         controller.stop()
         controller.close()
@@ -3420,15 +3440,15 @@ import Testing
     appDelegate.buildMenu()
     defer { NSApp.mainMenu = previousMainMenu }
     let viewMenu = try #require(
-      NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
-    let cameraDockMenuItem = try #require(
-      viewMenu.items.first { $0.title == "Camera Dock" })
+      NSApp.mainMenu?.items.first { $0.title == "Present" }?.submenu)
+
     #expect(appDelegate.current == nil)
     viewMenu.update()
+    let cameraDockMenuItem = try #require(viewMenu.items.first { $0.title == "Camera Dock" })
     #expect(!cameraDockMenuItem.isEnabled)
     #expect(!appDelegate.validateMenuItem(cameraDockMenuItem))
-    for siblingItem in viewMenu.items where siblingItem !== cameraDockMenuItem {
-      #expect(appDelegate.validateMenuItem(siblingItem))
+    for item in viewMenu.items where !item.isSeparatorItem && item.submenu == nil {
+      #expect(!item.isEnabled)
     }
 
     let panel = PresentationPanel(
@@ -3438,7 +3458,7 @@ import Testing
     let documentsBefore = NSDocumentController.shared.documents.count
     let event = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(!CommandRouter.route(event, window: panel, controller: nil))
@@ -3451,29 +3471,22 @@ import Testing
       })
   }
 
-  @Test func cameraDockCanOpenForAnEmptyScriptWithoutStartingPlayback() async throws {
+  @Test func cameraDockRejectsAnEmptyScriptBeforeLockingTheEditor() throws {
     let document = ScriptDocument()
     document.source = NSAttributedString(string: "")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
     c.state.selectedDisplay = display.selectionKey
-
     c.selectPresentationSurface("cameraDock")
-    let dock = try #require(c.cameraDock)
-    dock.reflection.viewport.driver?.stop()
-    dock.reflection.viewport.driver = nil
-    await settle(c)
-
-    #expect(c.script.source.string.isEmpty)
-    #expect(c.session.snapshot != nil)
-    #expect(c.session.state != .running)
+    #expect(c.cameraDock == nil)
+    #expect(c.session.snapshot == nil)
+    #expect(c.session.state == .idle)
     #expect(!c.session.timeline.running)
-    #expect(c.cameraDock != nil)
-    #expect(
-      CameraDockGrip(state: c.state, controller: c).statusText == "Ready")
+    #expect(c.editor.isEditable && !c.state.active)
     #expect(!CameraDockGrip(state: c.state, controller: c).canPlay)
-    #expect(dock.root?.cameraDockControls?.playbackButton.isEnabled == false)
+    #expect(PresentationCoordinator.shared.owner !== c)
   }
 
   @Test func cameraDockDoesNotRequestMicrophoneAndTimedPlaybackWorksWhenDenied()
@@ -3528,6 +3541,7 @@ import Testing
     document.source = NSAttributedString(
       string: "North wind carries the lantern home.\nEast wind carries the harbor light.")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer {
       c.stop()
       c.close()
@@ -3772,7 +3786,9 @@ import Testing
   @Test func atomicLayoutResolvesOnlyFinalGeometry() throws {
     let session = PlaybackSession()
     session.clock = { 0 }
-    try session.prepare(ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("Layout test")
+    try session.prepare(script)
     try session.updateLayout(end: 10000, paragraphs: [0], wordCount: 100, lineCount: 100)
     try session.seek(9000)
     try session.enableTimed(seconds: 100)
@@ -3960,10 +3976,11 @@ import Testing
   }
   @Test func quietStudioCompositionPreservesSource() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     window.contentView?.layoutSubtreeIfNeeded()
     #expect(abs((controller.editor.enclosingScrollView?.frame.width ?? 0) - 420) < 2)
@@ -4044,6 +4061,7 @@ import Testing
         for: .saveToOperation)
     }
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.toggle(doc)
@@ -4092,6 +4110,7 @@ import Testing
   }
   @Test func countdownTimingAndAids() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     var time = 0.0
     controller.session.clock = { time }
@@ -4122,6 +4141,7 @@ import Testing
   }
   @Test func studioGeometryPanelAndHiddenKeys() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     let window = try #require(controller.window)
     window.makeKeyAndOrderFront(nil)
@@ -4198,6 +4218,7 @@ import Testing
   }
   @Test func timedFinishReverseAndNavigation() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.prepare(doc)
@@ -4634,7 +4655,7 @@ extension OperatorFeatureTests {
       return content.fittingSize.width
     }
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     content.layoutSubtreeIfNeeded()
     #expect(window.minSize.width == 980)
@@ -4648,20 +4669,28 @@ extension OperatorFeatureTests {
     #expect(dragMinimum() <= 980)
     window.setFrame(CGRect(x: 100, y: 100, width: 1002, height: 800), display: false)
     controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+    #expect(controller.inspectorItem?.isCollapsed == true)
+    #expect(controller.preview.frame.width >= 540)
+    window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
+    controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
     #expect(controller.inspectorItem?.isCollapsed == false)
     controller.toggleInspector()
     #expect(controller.inspectorItem?.isCollapsed == true)
-    window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
-    #expect(controller.inspectorItem?.isCollapsed == true)
+    for width in [980.0, 1280.0] {
+      window.setFrame(CGRect(x: 100, y: 100, width: width, height: 800), display: false)
+      controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+      #expect(controller.inspectorItem?.isCollapsed == true)
+    }
   }
 
   @Test func nativeChromeLeavesFirstRowsUncovered() throws {
-    let controller = OperatorWindowController(document: ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("First line of script")
+    let controller = OperatorWindowController(document: script)
     defer { controller.close() }
     let window = try #require(controller.window)
     window.setFrame(CGRect(x: 100, y: 100, width: 1280, height: 800), display: false)
-    controller.inspectorItem?.isCollapsed = false
+    if !controller.isInspectorVisible { controller.toggleInspector() }
     controller.balancePanes()
     let content = try #require(window.contentView)
     content.layoutSubtreeIfNeeded()
@@ -4832,6 +4861,7 @@ extension OperatorFeatureTests {
 extension OperatorFeatureTests {
   @Test func metadataRefreshPreservesEditorSelection() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     defer { controller.close() }
     let selected = NSRange(location: 4, length: 8)

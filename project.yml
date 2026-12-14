@@ -22,7 +22,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     PRODUCT_BUNDLE_IDENTIFIER: com.example.cueflow
     MARKETING_VERSION: '0.3.0'
-    CURRENT_PROJECT_VERSION: '6'
+    CURRENT_PROJECT_VERSION: '7'
 targets:
   CueFlow:
     type: application
@@ -31,6 +31,8 @@ targets:
     sources:
       - path: CueFlow
         excludes: [Resources]
+      - path: CueFlow/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: assets/branding/CueGlass.icon
         buildPhase: resources
     dependencies:

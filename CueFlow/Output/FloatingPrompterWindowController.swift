@@ -5,6 +5,17 @@ import SwiftUI
 @MainActor final class PresentationPanel: NSPanel {
   weak var operatorController: OperatorWindowController?
   override var canBecomeKey: Bool { true }
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown || event.type == .leftMouseDown {
+      operatorController?.recordInteraction()
+    }
+    super.sendEvent(event)
+  }
+  @discardableResult override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    let accepted = super.makeFirstResponder(responder)
+    if accepted { (contentView as? FloatingRoot)?.updateFloatingGrip() }
+    return accepted
+  }
   override func keyDown(with event: NSEvent) {
     if !CommandRouter.route(event, window: self, controller: operatorController) {
       super.keyDown(with: event)
@@ -64,7 +75,7 @@ enum PrompterPlacement: Equatable {
     frame = FrameClamp.clamp(frame, to: visible)
     let window = PresentationPanel(
       contentRect: frame,
-      styleMask: [.titled, .resizable, .fullSizeContentView, .nonactivatingPanel],
+      styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
       backing: .buffered, defer: false)
     super.init(window: window)
     configure(window: window, controller: controller, screen: screen, viewportSize: frame.size)
@@ -112,6 +123,9 @@ enum PrompterPlacement: Equatable {
     window.title = isCameraDock ? "CueGlass · Camera Dock" : "CueGlass · Floating Prompter"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
+    if !isCameraDock, let close = window.standardWindowButton(.closeButton) {
+      close.toolTip = "Stop Presenting · Escape"
+    }
     window.isMovable = !isCameraDock
     window.isMovableByWindowBackground = !isCameraDock
     window.hidesOnDeactivate = false
@@ -135,6 +149,7 @@ enum PrompterPlacement: Equatable {
     root.logicalSize = viewportSize
     self.root = root
     window.contentView = root
+    if !isCameraDock { window.initialFirstResponder = root }
     window.delegate = self
     window.acceptsMouseMovedEvents = true
     reflection.wantsLayer = true
@@ -296,6 +311,8 @@ enum PrompterPlacement: Equatable {
         window.frame.offsetBy(dx: -screen.visibleFrame.minX, dy: -screen.visibleFrame.minY)),
       forKey: key)
   }
+  func windowDidBecomeKey(_ notification: Notification) { root?.updateFloatingGrip() }
+  func windowDidResignKey(_ notification: Notification) { root?.updateFloatingGrip() }
   func windowWillClose(_ notification: Notification) {
     reflection.viewport.driver?.stop()
     onClose?()
@@ -303,6 +320,7 @@ enum PrompterPlacement: Equatable {
 }
 
 @MainActor final class FloatingRoot: NSView {
+  override var acceptsFirstResponder: Bool { placement == .floating }
   let reflection: ReflectionContainerView
   let grip: NSView
   let cameraDockControls: CameraDockControlsView?
@@ -340,6 +358,7 @@ enum PrompterPlacement: Equatable {
   /// Test seam: `nil` follows the system Reduce Motion setting.
   var cameraDockReduceMotionOverride: Bool?
   private var tracking: NSTrackingArea?
+  private var pointerInside = false
   private let cameraDockMask = CAShapeLayer()
   private(set) var cameraDockStyle: CameraDockVisualStyle = .detached
   private(set) var cameraDockIsExpanded = true
@@ -377,16 +396,20 @@ enum PrompterPlacement: Equatable {
       grip = opaqueGrip
     } else {
       cameraDockControls = nil
-      content = NSHostingView(
-        rootView: AnyView(FloatingGrip(state: controller.state, controller: controller)))
+      let hosted = NSHostingView(
+        rootView: FloatingGrip(state: controller.state, controller: controller))
+      hosted.sizingOptions = []
+      content = hosted
       let effectGrip = NSVisualEffectView()
       effectGrip.material = .hudWindow
       effectGrip.blendingMode = .withinWindow
       effectGrip.state = .active
       effectGrip.alphaValue = controller.session.state == .running ? 0 : 1
       effectGrip.appearance = NSAppearance(named: .darkAqua)
+      effectGrip.wantsLayer = true
+      effectGrip.layer?.cornerRadius = 12
+      effectGrip.layer?.masksToBounds = true
       if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-        effectGrip.wantsLayer = true
         effectGrip.layer?.backgroundColor =
           NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1).cgColor
       }
@@ -736,9 +759,21 @@ enum PrompterPlacement: Equatable {
       }
     } else {
       reflection.frame = bounds
-      let height = controller?.state.contrastWarning.isEmpty == false ? 52.0 : 28.0
+      // Keep the controls outside the native title bar and clear of the reading
+      // line, including when the user moves the guide or reflects vertically.
+      let compact = bounds.height < 250
+      let height = compact ? 28.0 : 38.0
+      let width = max(0, min(396, bounds.width - 16))
+      let inset = max(28, safeAreaInsets.top) + (compact ? 1 : 6)
+      let fraction = controller?.state.style.readingGuideFraction ?? 0.35
+      let guideFromTop = bounds.height * (reflection.vertical ? 1 - fraction : fraction)
+      let space = compact ? 1.0 : 8.0
+      let fitsAbove = guideFromTop >= inset + height + space
+      let fitsBelow = bounds.height - guideFromTop >= height + space + 8
+      let below = !fitsAbove || (reflection.vertical && fitsBelow)
       grip.frame = CGRect(
-        x: 0, y: max(0, bounds.height - height), width: bounds.width, height: height)
+        x: bounds.midX - width / 2, y: below ? 8 : bounds.height - inset - height,
+        width: width, height: height)
     }
     reflection.setBoundsSize(logicalSize)
     reflection.needsLayout = true
@@ -802,7 +837,8 @@ enum PrompterPlacement: Equatable {
       setCameraDockExpanded(true)
       return
     }
-    grip.alphaValue = 1
+    pointerInside = true
+    updateFloatingGrip()
   }
   override func mouseExited(with event: NSEvent) {
     if placement == .cameraDock {
@@ -811,7 +847,17 @@ enum PrompterPlacement: Equatable {
       }
       return
     }
-    grip.alphaValue = controller?.session.state == .running ? 0 : 1
+    pointerInside = false
+    updateFloatingGrip()
+  }
+  func updateFloatingGrip() {
+    guard placement == .floating else { return }
+    let focused =
+      window?.isKeyWindow == true
+      && (window?.firstResponder as? NSView)?.isDescendant(of: grip) == true
+    let playing = controller?.session.state == .running
+    let interactive = window?.ignoresMouseEvents != true && (pointerInside || focused)
+    grip.alphaValue = !playing || interactive ? 1 : 0
   }
   func updateCameraDockControls() {
     cameraDockControls?.refresh()
@@ -864,35 +910,47 @@ enum PrompterPlacement: Equatable {
 
 struct FloatingGrip: View {
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
   var body: some View {
-    VStack(spacing: 2) {
-      HStack {
-        Button {
-          controller.hideOutput()
-        } label: {
-          Image(systemName: "xmark")
-        }.help("Stop Presenting · Escape").accessibilityLabel("Stop presenting")
-        Image(systemName: "line.3.horizontal")
-        Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
-          controller.updateFloatingOptions()
-          controller.saveOperatorPreferences()
-        }.accessibilityLabel("Whole window opacity")
-        Button {
-          controller.state.horizontal.toggle()
-          controller.reflect()
-        } label: {
-          Image(systemName: "arrow.left.and.right")
-        }.accessibilityLabel("Reflect horizontally")
-        Button {
-          controller.toggle()
-        } label: {
-          Image(systemName: state.running ? "pause.fill" : "play.fill")
-          Text(state.running ? "Pause" : "Resume").font(.system(size: 11, weight: .medium))
-        }.accessibilityLabel("Play or Pause · Space")
-      }.buttonStyle(.borderless).controlSize(.small).frame(height: 28).padding(.horizontal, 6)
-      if !state.contrastWarning.isEmpty { Text(state.contrastWarning).font(.caption2).lineLimit(2) }
-    }.foregroundStyle(.primary)
+    HStack(spacing: 8) {
+      Button {
+        controller?.toggle()
+      } label: {
+        ViewThatFits(in: .horizontal) {
+          Label(state.action.rawValue, systemImage: state.action.symbol).fixedSize()
+          Text(
+            state.action == .cancelCountdown || state.action == .cancelStart
+              ? "Cancel" : state.action.rawValue
+          ).fixedSize()
+          Image(systemName: state.action.symbol)
+        }
+      }
+      .accessibilityLabel(state.action.rawValue)
+      .help(CommandRouter.help(for: .toggle, action: state.action.rawValue))
+      Divider().frame(height: 16)
+      if !state.contrastWarning.isEmpty {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+          .help(state.contrastWarning).accessibilityLabel(state.contrastWarning)
+      }
+      Text("Opacity").fixedSize().accessibilityHidden(true)
+      FloatingOpacitySlider(state: state, controller: controller).frame(minWidth: 60)
+      Text(state.floatingPercent).monospacedDigit().frame(width: 39, alignment: .trailing)
+        .accessibilityHidden(true)
+      Button {
+        controller?.state.horizontal.toggle()
+        controller?.reflect()
+      } label: {
+        Image(systemName: "arrow.left.and.right")
+      }
+      .help("Reflect horizontally").accessibilityLabel("Reflect horizontally")
+      .accessibilityValue(state.horizontal ? "On" : "Off")
+    }
+    .controlSize(.small)
+    .font(.callout).foregroundStyle(.primary).padding(.horizontal, 10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.13).opacity(reduceTransparency ? 1 : 0.92))
   }
 }
 
@@ -902,19 +960,24 @@ struct FloatingGrip: View {
   static let adjustAccessibilityLabel = "Adjust Camera Dock"
 
   let state: OperatorState
-  unowned let controller: OperatorWindowController
+  let controller: OperatorWindowController
 
   var canPlay: Bool {
-    !controller.script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    controller.session.snapshot != nil || controller.script.hasReadableSource
   }
   var statusText: String {
+    if let microphone = state.voiceState.microphoneLabel { return microphone }
+    if state.action == .cancelStart { return "Preparing…" }
+    if state.action == .cancelCountdown { return "Starting…" }
     if controller.cameraDockCameraMayBeElsewhere {
       let status = controller.state.cameraDockReady ? "Ready" : state.running ? "Playing" : "Paused"
       return "\(status) · camera may be on another display"
     }
-    if state.voiceActive && !state.voiceMessage.isEmpty { return state.voiceMessage }
     if controller.state.cameraDockReady {
-      return canPlay ? "Ready · Space to play" : "Ready"
+      guard canPlay, let shortcut = CommandRouter.map.shortcuts(for: .toggle).first else {
+        return "Ready"
+      }
+      return "Ready · \(shortcut.label) to play"
     }
     if state.running { return "Playing" }
     if controller.session.snapshot?.attributed.string.trimmingCharacters(
@@ -923,7 +986,9 @@ struct FloatingGrip: View {
     .isEmpty == true {
       return "Ready"
     }
-    return controller.session.state == .idle ? "Ready" : "Paused · Space to resume"
+    if controller.session.state == .idle { return "Ready" }
+    guard let shortcut = CommandRouter.map.shortcuts(for: .toggle).first else { return "Paused" }
+    return "Paused · \(shortcut.label) to \(state.action.rawValue.lowercased())"
   }
 }
 
@@ -956,10 +1021,10 @@ struct FloatingGrip: View {
 
     configure(
       closeButton, symbol: "xmark", label: CameraDockGrip.closeAccessibilityLabel,
-      help: "Return to the previous presentation surface · Escape", action: #selector(closeDock))
+      help: "Stop Presenting · Escape", action: #selector(closeDock))
     configure(
       playbackButton, symbol: "play.fill", label: CameraDockGrip.playbackAccessibilityLabel,
-      help: "Play or pause · Space", action: #selector(togglePlayback))
+      help: CommandRouter.help(for: .toggle), action: #selector(togglePlayback))
     configureAdjustMenu()
 
     statusLabel.font = .systemFont(ofSize: 10, weight: .medium)
@@ -1092,9 +1157,13 @@ struct FloatingGrip: View {
     let grip = CameraDockGrip(state: controller.state, controller: controller)
     statusLabel.stringValue = grip.statusText
     playbackButton.isEnabled = grip.canPlay
+    let action = controller.state.action
     playbackButton.image = NSImage(
-      systemSymbolName: controller.state.running ? "pause.fill" : "play.fill",
-      accessibilityDescription: CameraDockGrip.playbackAccessibilityLabel)
+      systemSymbolName: action.symbol, accessibilityDescription: action.rawValue)
+    playbackButton.setAccessibilityLabel(action.rawValue)
+    let help = CommandRouter.help(for: .toggle, action: action.rawValue)
+    playbackButton.toolTip = help
+    playbackButton.setAccessibilityHelp(help)
     collapseItem?.isEnabled = controller.cameraDock?.dockStyle == .attached
   }
 

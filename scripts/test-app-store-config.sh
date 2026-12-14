@@ -667,6 +667,11 @@ main() {
   products="$repo_root/.build/AppStore/Build/Products/ReleaseAppStore"
   app="$products/CueGlass.app"
   plist="$app/Contents/Info.plist"
+  local privacy="$app/Contents/Resources/PrivacyInfo.xcprivacy"
+  plutil -lint "$privacy" || { fail "Missing or malformed app privacy manifest"; return 1; }
+  expect_equal "Packaged privacy declarations" \
+    "$(plutil -convert xml1 -o - "$privacy")" \
+    "$(plutil -convert xml1 -o - "$repo_root/CueFlow/Resources/PrivacyInfo.xcprivacy")"
   expect_equal "CFBundleIdentifier" "$(plutil -extract CFBundleIdentifier raw "$plist")" "$EXPECTED_BUNDLE_ID"
   expect_equal "LSApplicationCategoryType" "$(plutil -extract LSApplicationCategoryType raw "$plist")" "public.app-category.productivity"
   expect_equal "ITSAppUsesNonExemptEncryption" "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$plist")" "false"

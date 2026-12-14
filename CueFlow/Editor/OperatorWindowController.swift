@@ -12,7 +12,14 @@ struct VoiceFollowPlatformCapability: Equatable {
 }
 
 @MainActor final class OperatorState: ObservableObject {
-  @Published var status = "Ready"
+  @Published var status = "Ready" { didSet { hasNotice = true } }
+  @Published var hasNotice = false
+  @Published var blockedByOtherScript = false
+  @Published var action: TransportAction = .play
+  @Published var timingError: String?
+  @Published var durationHint: String?
+  @Published var timedDuration: Double?
+  @Published var timerPending = false
   @Published var cloud = "iCloud not configured in this build"
   @Published var speed = 30.0
   @Published var maximum = 240.0
@@ -20,17 +27,41 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var jumpStep = 10.0
   @Published var countdown = 0
   @Published var duration = 300.0
-  @Published var hideControls = false
+  @Published var hideControls = false {
+    didSet { if !hideControls { onShowControls?() } }
+  }
+  @Published var secondaryControlsHidden = false
+  var onShowControls: (() -> Void)?
   @Published var floatingOpacity = 0.85
+  var floatingPercent: String {
+    floatingOpacity.formatted(.percent.precision(.fractionLength(0)))
+  }
   @Published var clickThrough = false
   @Published var overFullScreen = true
   @Published var contrastWarning = ""
+  @Published var highContrastText = false
+  var contrastAction: String {
+    highContrastText ? "Restore Colors" : "Use High-Contrast Text"
+  }
   @Published var style = ReadingStyle()
   @Published var horizontal = UserDefaults.standard.bool(forKey: "reflectHorizontal")
   @Published var vertical = UserDefaults.standard.bool(forKey: "reflectVertical")
   @Published var calibrated = false
+  @Published var calibrating = false
   @Published var selectedDisplay = ""
   @Published var displays: [String] = []
+  @Published var inspectorTab = UserDefaults.standard.string(forKey: "inspectorTab") ?? "text"
+  @Published var liveDestination: String?
+  @Published var empty = true
+  @Published var canInsertSample = true
+  @Published var dropFailures: [String] = []
+  var dropSummary: String {
+    dropFailures.count == 1 ? "Couldn’t open 1 file" : "Couldn’t open \(dropFailures.count) files"
+  }
+  @Published var wordCount = 0
+  @Published var measuringPreview = false
+  @Published var browsingScript = false
+  @Published var hasRehearsalMark = false
   @Published var active = false
   @Published var running = false
   @Published var pending = false
@@ -50,25 +81,25 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var cameraDockHorizontalNudge = 0.0
   @Published var cameraDockNotchIsland = true
   @Published var cameraDockReady = false
-  @Published var cameraDockFirstUseCalloutVisible = false
+  @Published var dockLive = false
   @Published var cameraDockPlacementPreviewExpanded = false
 }
 
 private enum CameraDockReturnSurface {
   case preview(CGSize, wasRunning: Bool)
   case floating(CGSize, wasRunning: Bool)
-  case output(String, CGSize, wasRunning: Bool)
+  case output(String, DisplayPreference?, CGSize, wasRunning: Bool)
 
   var logicalSize: CGSize {
     switch self {
-    case .preview(let size, _), .floating(let size, _), .output(_, let size, _): size
+    case .preview(let size, _), .floating(let size, _), .output(_, _, let size, _): size
     }
   }
 
   var wasRunning: Bool {
     switch self {
     case .preview(_, let wasRunning), .floating(_, let wasRunning),
-      .output(_, _, let wasRunning):
+      .output(_, _, _, let wasRunning):
       wasRunning
     }
   }
@@ -78,8 +109,11 @@ private enum CameraDockReturnSurface {
   static func acceptsTransport(_ responder: NSResponder?) -> Bool {
     var current = responder
     while let candidate = current {
+      if candidate is ActionButton { return true }
       if candidate is NSText || candidate is NSControl
-        || candidate is NSHostingView<OperatorControls>
+        || candidate is NSHostingView<OperatorControls> || candidate is NSHostingView<StageFooter>
+        || candidate is NSHostingView<PanelPace> || candidate is NSHostingView<ScriptTools>
+        || candidate is NSHostingView<MicrophoneStrip> || candidate is NSHostingView<FloatingGrip>
       {
         return false
       }
@@ -87,14 +121,32 @@ private enum CameraDockReturnSurface {
     }
     return true
   }
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown || event.type == .leftMouseDown { controller?.recordInteraction() }
+    super.sendEvent(event)
+  }
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    let accepted = super.makeFirstResponder(responder)
+    if accepted { controller?.recordInteraction() }
+    return accepted
+  }
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if controller?.handleTourKey(event) == true { return true }
     if event.modifierFlags.contains(.command),
       CommandRouter.route(event, window: self, controller: controller)
     {
       return true
     }
+    if event.keyCode == 53, controller?.state.calibrating == true {
+      controller?.endCalibration()
+      return true
+    }
     if event.keyCode == 53, controller?.output != nil || controller?.floating != nil {
       controller?.hideOutput()
+      return true
+    }
+    if event.keyCode == 53, controller?.isFocusMode == true {
+      controller?.toggleFocusMode()
       return true
     }
     return super.performKeyEquivalent(with: event)
@@ -117,67 +169,64 @@ private enum CameraDockReturnSurface {
     super.viewDidChangeEffectiveAppearance()
     refreshAppearanceRendering()
   }
-  /// Re-applies display-only colors to every stored run; TextKit 2 does not
-  /// re-run the validator for fragments it has already laid out.
+  /// Editor rendering never changes the RTF or contributes an undo operation.
+  /// Keep intentionally colored runs unless the surrounding paper obscures them.
   func refreshAppearanceRendering() {
-    guard let manager = textLayoutManager, let content = manager.textContentManager,
-      let storage = textStorage
-    else { return }
-    let whole = content.documentRange
-    manager.setRenderingAttributes([:], for: whole)
-    if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-      storage.enumerateAttribute(
-        .foregroundColor, in: NSRange(location: 0, length: storage.length)
-      ) { value, run, _ in
-        var nearBlack = value == nil
-        self.effectiveAppearance.performAsCurrentDrawingAppearance {
-          if let color = (value as? NSColor)?.usingColorSpace(.sRGB) {
-            nearBlack = max(color.redComponent, color.greenComponent, color.blueComponent) <= 0.1
-          }
-        }
-        guard nearBlack, let start = content.location(whole.location, offsetBy: run.location),
-          let end = content.location(start, offsetBy: run.length),
-          let range = NSTextRange(location: start, end: end)
-        else { return }
-        manager.setRenderingAttributes([.foregroundColor: NSColor.labelColor], for: range)
-      }
-    }
+    guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
+    applyEditorColors(manager, in: content.documentRange)
     needsDisplay = true
   }
   func installAppearanceRendering() {
     textLayoutManager?.renderingAttributesValidator = { [weak self] manager, fragment in
-      guard let self, let storage = self.textStorage,
-        let content = manager.textContentManager
-      else { return }
-      manager.setRenderingAttributes([:], for: fragment.rangeInElement)
-      guard self.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua else {
-        return
-      }
-      let start = content.offset(
-        from: content.documentRange.location, to: fragment.rangeInElement.location)
-      let end = content.offset(
-        from: content.documentRange.location, to: fragment.rangeInElement.endLocation)
-      guard start >= 0, end <= storage.length, end > start else { return }
-      storage.enumerateAttribute(
-        .foregroundColor, in: NSRange(location: start, length: end - start)
-      ) {
-        value, run, _ in
-        var nearBlack = value == nil
-        self.effectiveAppearance.performAsCurrentDrawingAppearance {
-          if let color = (value as? NSColor)?.usingColorSpace(.sRGB) {
-            nearBlack = max(color.redComponent, color.greenComponent, color.blueComponent) <= 0.1
+      self?.applyEditorColors(manager, in: fragment.rangeInElement)
+    }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(updateParagraphIndex(_:)),
+      name: NSTextStorage.didProcessEditingNotification, object: textStorage)
+    refreshAppearanceRendering()
+  }
+  @objc private func updateParagraphIndex(_ notification: Notification) {
+    if textStorage?.editedMask.contains(.editedCharacters) == true { paragraphStarts = nil }
+  }
+  private func applyEditorColors(_ manager: NSTextLayoutManager, in range: NSTextRange) {
+    guard let content = manager.textContentManager, let storage = textStorage else { return }
+    manager.setRenderingAttributes([:], for: range)
+    let base = content.documentRange.location
+    let start = content.offset(from: base, to: range.location)
+    let end = content.offset(from: base, to: range.endLocation)
+    guard start >= 0, end <= storage.length, end > start else { return }
+    let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      let paper = PromptInk.rgba(.textBackgroundColor) ?? (dark ? [0, 0, 0, 1] : [1, 1, 1, 1])
+      storage.enumerateAttributes(in: NSRange(location: start, length: end - start)) {
+        attributes, run, _ in
+        let color = attributes[.foregroundColor] as? NSColor ?? .black
+        guard let rgb = PromptInk.rgba(color) else { return }
+        let substitute: NSColor
+        if let highlight = attributes[.backgroundColor] as? NSColor,
+          let tint = PromptInk.rgba(highlight)
+        {
+          func contrast(_ ink: [Double]) -> Double {
+            Contrast.worst(
+              text: ink, background: paper, windowAlpha: 1, panelAlpha: 1, highlight: tint)
           }
+          guard contrast(rgb) < 4.5 else { return }
+          substitute = contrast([1, 1, 1, 1]) > contrast([0, 0, 0, 1]) ? .white : .black
+        } else {
+          let illegible =
+            dark ? max(rgb[0], rgb[1], rgb[2]) <= 0.1 : min(rgb[0], rgb[1], rgb[2]) >= 0.9
+          guard illegible || rgb[3] < 0.1 else { return }
+          substitute = .labelColor
         }
-        guard nearBlack,
-          let location = content.location(content.documentRange.location, offsetBy: run.location),
+        guard let location = content.location(base, offsetBy: run.location),
           let endLocation = content.location(location, offsetBy: run.length),
-          let range = NSTextRange(location: location, end: endLocation)
+          let runRange = NSTextRange(location: location, end: endLocation)
         else { return }
-        manager.setRenderingAttributes([.foregroundColor: NSColor.labelColor], for: range)
+        manager.setRenderingAttributes([.foregroundColor: substitute], for: runRange)
       }
     }
   }
-  var onDrop: ((URL) -> Void)?
+  var onDrop: (([URL]) -> Void)?
   lazy var decoration: EditorDecoration = {
     let view = EditorDecoration()
     view.editor = self
@@ -188,8 +237,7 @@ private enum CameraDockReturnSurface {
   }()
   var showsTake = false { didSet { decoration.needsDisplay = true } }
   var currentTakeOffset: Int? { didSet { decoration.needsDisplay = true } }
-  private var paragraphStarts: [Int] = []
-  private var indexedText = ""
+  private var paragraphStarts: [Int]?
   override func layout() {
     super.layout()
     let inset = CGSize(width: max(32, (bounds.width - 680) / 2), height: 24)
@@ -198,12 +246,20 @@ private enum CameraDockReturnSurface {
     decoration.needsDisplay = true
   }
 
+  static let placeholder = "Type or paste your script…"
   func drawDecorations(_ rect: NSRect) {
-    if indexedText != string {
-      indexedText = string
-      paragraphStarts = ParagraphIndex.starts(in: string)
+    if string.isEmpty && !showsTake {
+      Self.placeholder.draw(
+        at: NSPoint(x: textContainerOrigin.x + 6, y: textContainerOrigin.y + 2),
+        withAttributes: [
+          .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+      return
     }
-    guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
+    if paragraphStarts == nil { paragraphStarts = ParagraphIndex.starts(in: string) }
+    guard let paragraphStarts, let manager = textLayoutManager,
+      let content = manager.textContentManager
+    else { return }
     let start =
       manager.textViewportLayoutController.viewportRange?.location ?? content.documentRange.location
     manager.enumerateTextLayoutFragments(from: start, options: []) { fragment in
@@ -212,12 +268,12 @@ private enum CameraDockReturnSurface {
       if frame.minY > rect.maxY { return false }
       let offset = content.offset(
         from: content.documentRange.location, to: fragment.rangeInElement.location)
-      guard let number = self.paragraphStarts.firstIndex(of: offset), frame.intersects(rect) else {
+      guard let number = paragraphStarts.firstIndex(of: offset), frame.intersects(rect) else {
         return true
       }
       let next =
-        number + 1 < self.paragraphStarts.count
-        ? self.paragraphStarts[number + 1] : self.string.utf16.count
+        number + 1 < paragraphStarts.count
+        ? paragraphStarts[number + 1] : self.string.utf16.count
       let current =
         self.showsTake && self.currentTakeOffset.map { $0 >= offset && $0 < next } == true
       frame.origin.x = 28
@@ -245,12 +301,14 @@ private enum CameraDockReturnSurface {
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
       ? .copy : super.draggingEntered(sender)
   }
+  static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
+    pasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+  }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    if let urls = sender.draggingPasteboard.readObjects(
-      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-      let url = urls.first
-    {
-      onDrop?(url)
+    let urls = Self.fileURLs(from: sender.draggingPasteboard)
+    if !urls.isEmpty, let onDrop {
+      onDrop(urls)
       return true
     }
     return super.performDragOperation(sender)
@@ -273,9 +331,19 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   var panel: ControlPanelController?
   let readout = TakeReadout()
+  private var announcedTransition = OperatorTransition()
+  private var announcementQueued = false
   let splitController = NSSplitViewController()
   var inspectorPopover: NSPopover?
   var inspectorItem: NSSplitViewItem?
+  static let inspectorMinimumWidth: CGFloat = 1150
+  private var balancing = false
+  private(set) var isFocusMode = false
+  let focusButton = NSButton(title: "Focus Mode", target: nil, action: nil)
+  let focusStopButton = NSButton(title: "Stop Take", target: nil, action: nil)
+  private var canFitInspector: Bool {
+    !isFocusMode && (window?.contentLayoutRect.width ?? 0) >= Self.inspectorMinimumWidth
+  }
   private var userCollapsedInspector = UserDefaults.standard.bool(forKey: "inspectorCollapsed")
   var editorWidthConstraint: NSLayoutConstraint?
   var inspectorWidthConstraint: NSLayoutConstraint?
@@ -297,9 +365,13 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     guard window?.isVisible == true else { return }
     tour.start(force: false)
   }
-  @objc func welcomeTourAction() { tour.start(force: true) }
+  @objc func welcomeTourAction() {
+    if isFocusMode { toggleFocusMode() }
+    tour.start(force: true)
+  }
+  func handleTourKey(_ event: NSEvent) -> Bool { tourStorage?.handleKey(event) == true }
   var previewAspectConstraint: NSLayoutConstraint?
-  let previewCaption = NSTextField(labelWithString: "Present preview · Local 1280 × 720")
+  let previewCaption = NSTextField(labelWithString: "")
   lazy var editorBanner = NSHostingView(rootView: EditorTakeBanner(controller: self))
   var stageView = StudioSurface()
   var transportChrome = NSView()
@@ -309,7 +381,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   private var disconnectedDisplayPreference: DisplayPreference?
   private var cameraDockPreferenceCatalog = CameraDockPreferenceCatalog()
   private var cameraDockReturnSurface: CameraDockReturnSurface?
-  private var cameraDockFirstUseAcknowledgedInProcess = false
+  private var cameraDockShareAcknowledged = false
+  var confirmPresentation: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
   var displayProvider: () -> [DisplayDescriptor] = { DisplayDescriptor.all() }
   var pendingPlay: Bool {
     get { session.deferredStart == .play }
@@ -332,7 +405,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
   }
   var pendingAnchor: ReadingAnchor?
-  var pendingTimedDuration: Double?
+  var pendingTimedDuration: Double? { didSet { state.timerPending = pendingTimedDuration != nil } }
+  private var timerCreatedTake = false
   var renderGeneration = 0
   var lastPointerTime = CACurrentMediaTime()
   var lastPointer = NSEvent.mouseLocation
@@ -344,6 +418,12 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   private var pendingVoiceRequest: PendingVoiceRequest?
   private var sample: ScriptSnapshot?
+  private var rehearsalMark: Int?
+  private var previewStartOffset: Int?
+  private var controlsClosing = false
+  private var editingSelection: NSRange?
+
+  private var calibrationPreviewSize: CGSize?
   private let voiceCapability: VoiceFollowPlatformCapability
 
   init(document: ScriptDocument, voiceCapabilityOverride: VoiceFollowPlatformCapability? = nil) {
@@ -378,21 +458,21 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     session.configuredMax = state.maximum
     state.countdown = UserDefaults.standard.integer(forKey: "countdown")
     if ![0, 3, 5, 10].contains(state.countdown) { state.countdown = 0 }
-    state.hideControls = UserDefaults.standard.bool(forKey: "hideControls")
+    loadOperatorPreferences()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(loadOperatorPreferences),
+      name: OperatorPreferences.didChange, object: nil)
+    state.onShowControls = { [weak self] in self?.restoreChrome() }
     if let value = UserDefaults.standard.object(forKey: "floatingOpacity") as? Double {
       state.floatingOpacity = min(1, max(0.3, value))
     }
     state.clickThrough = UserDefaults.standard.bool(forKey: "clickThrough")
-    if let v = UserDefaults.standard.object(forKey: "fineStep") as? Double, v.isFinite {
-      state.fineStep = min(10, max(1, v))
-    }
-    if let v = UserDefaults.standard.object(forKey: "jumpStep") as? Double, v.isFinite {
-      state.jumpStep = min(60, max(1, v))
-    }
     if UserDefaults.standard.object(forKey: "overFullScreen") != nil {
       state.overFullScreen = UserDefaults.standard.bool(forKey: "overFullScreen")
     }
     editor.isRichText = true
+    editor.usesFindBar = true
+    editor.isIncrementalSearchingEnabled = true
     editor.allowsUndo = true
     editor.isVerticallyResizable = true
     editor.isHorizontallyResizable = false
@@ -412,6 +492,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     editor.registerForDraggedTypes([.fileURL])
     editor.onDrop = { [weak self] in self?.openDrop($0) }
     editor.setAccessibilityLabel("Script editor")
+    editor.setAccessibilityHelp(DropEditor.placeholder)
     editor.textStorage?.setAttributedString(script.source)
     editor.installAppearanceRendering()
     let editorController = NSViewController()
@@ -426,19 +507,29 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     // The banner never drives the pane's minimum width; it truncates instead.
     editorBanner.setContentCompressionResistancePriority(
       NSLayoutConstraint.Priority(1), for: .horizontal)
-    let editorColumn = NSStackView(views: [editorBanner, scroll])
+    let tools = NSHostingView(rootView: ScriptTools(state: state, controller: self))
+    tools.setContentHuggingPriority(.required, for: .vertical)
+    tools.setContentCompressionResistancePriority(.required, for: .vertical)
+    tools.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let editorColumn = NSStackView(views: [editorBanner, scroll, tools])
     editorColumn.orientation = .vertical
     editorColumn.spacing = 0
     editorColumn.alignment = .width
     editorColumn.translatesAutoresizingMaskIntoConstraints = false
     editorBanner.translatesAutoresizingMaskIntoConstraints = false
+    tools.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
+      tools.leadingAnchor.constraint(equalTo: editorColumn.leadingAnchor),
+      tools.trailingAnchor.constraint(equalTo: editorColumn.trailingAnchor),
       editorBanner.leadingAnchor.constraint(equalTo: editorColumn.leadingAnchor),
       editorBanner.trailingAnchor.constraint(equalTo: editorColumn.trailingAnchor),
     ])
     editorController.view = editorColumn
     let editorItem = NSSplitViewItem(viewController: editorController)
     editorItem.minimumThickness = 320
+    editorItem.canCollapse = true
+    editorItem.collapseBehavior = .useConstraints
+    editorItem.canCollapseFromWindowResize = false
     editorItem.holdingPriority = NSLayoutConstraint.Priority(480)
     let stage = NSViewController()
     stage.view = stageView
@@ -456,20 +547,38 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     preview.layer?.cornerRadius = 8
     preview.layer?.masksToBounds = true
     transportChrome = footer
-    previewCaption.font = .systemFont(ofSize: 11, weight: .medium)
+    footer.setContentHuggingPriority(.required, for: .vertical)
+    footer.setContentCompressionResistancePriority(.init(495), for: .vertical)
+    footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    previewCaption.font = .systemFont(ofSize: 13, weight: .medium)
     // The caption truncates before it widens the stage.
     previewCaption.lineBreakMode = .byTruncatingTail
     previewCaption.maximumNumberOfLines = 1
     previewCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    previewCaption.textColor = .secondaryLabelColor
     previewCaption.appearance = NSAppearance(named: .darkAqua)
+    previewCaption.textColor = .labelColor
+    focusButton.action = #selector(toggleFocusMode)
+    focusStopButton.action = #selector(stopTakeAction)
+    focusStopButton.isHidden = true
+    focusStopButton.toolTip = "End playback and return to editing."
+    let focusControls = NSStackView(views: [focusStopButton, focusButton])
+    focusControls.appearance = NSAppearance(named: .darkAqua)
+    for button in [focusButton, focusStopButton] {
+      button.target = self
+      button.bezelStyle = .rounded
+      button.controlSize = .small
+      button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+    focusButton.toolTip = "Enlarge the preview by hiding the script and inspector."
     let aspect = preview.heightAnchor.constraint(
       equalTo: preview.widthAnchor, multiplier: 9.0 / 16.0)
     previewAspectConstraint = aspect
     let preferredPreviewWidth = preview.widthAnchor.constraint(
       equalTo: stageView.widthAnchor, constant: -32)
-    preferredPreviewWidth.priority = .defaultHigh
-    for view in [bar, preview, previewCaption, footer] {
+    // Scale inside the existing window before asking a side pane or the
+    // window itself to grow. Live notices and Focus Mode must fit in place.
+    preferredPreviewWidth.priority = .init(470)
+    for view in [bar, preview, previewCaption, focusControls, footer] {
       view.translatesAutoresizingMaskIntoConstraints = false
       stageView.addSubview(view)
     }
@@ -479,22 +588,24 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       // Keep the readout clear of the inspector split column's native divider,
       // which can extend several points into the stage on newer macOS releases.
       bar.trailingAnchor.constraint(equalTo: stageView.trailingAnchor, constant: -8),
-      bar.heightAnchor.constraint(equalToConstant: 56),
+      bar.heightAnchor.constraint(equalToConstant: 64),
       footer.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
       footer.trailingAnchor.constraint(equalTo: stageView.trailingAnchor),
-      footer.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
+      footer.topAnchor.constraint(equalTo: focusControls.bottomAnchor, constant: 2),
+      footer.bottomAnchor.constraint(lessThanOrEqualTo: stageView.bottomAnchor),
       footer.heightAnchor.constraint(greaterThanOrEqualToConstant: 82),
-      preview.topAnchor.constraint(greaterThanOrEqualTo: bar.bottomAnchor, constant: 16),
-      preview.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 16),
+      preview.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
       aspect,
-      previewCaption.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 10),
-      previewCaption.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-      previewCaption.trailingAnchor.constraint(lessThanOrEqualTo: preview.trailingAnchor),
+      focusControls.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 12),
+      focusControls.trailingAnchor.constraint(equalTo: stageView.trailingAnchor, constant: -16),
+      previewCaption.centerYAnchor.constraint(equalTo: focusControls.centerYAnchor),
+      previewCaption.leadingAnchor.constraint(equalTo: stageView.leadingAnchor, constant: 16),
+      previewCaption.trailingAnchor.constraint(
+        lessThanOrEqualTo: focusControls.leadingAnchor, constant: -10),
       preferredPreviewWidth,
       preview.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
       preview.leadingAnchor.constraint(greaterThanOrEqualTo: stageView.leadingAnchor, constant: 16),
       preview.trailingAnchor.constraint(lessThanOrEqualTo: stageView.trailingAnchor, constant: -16),
-      preview.bottomAnchor.constraint(lessThanOrEqualTo: footer.topAnchor, constant: -32),
     ])
     let stageItem = NSSplitViewItem(viewController: stage)
     stageItem.minimumThickness = 420
@@ -560,6 +671,10 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       Task { await coordinator.refreshAvailability() }
     }
     NotificationCenter.default.addObserver(
+      self, selector: #selector(editorDidScroll),
+      name: NSScrollView.willStartLiveScrollNotification,
+      object: scroll)
+    NotificationCenter.default.addObserver(
       self, selector: #selector(documentChanged), name: ScriptDocument.replaced, object: script)
     NotificationCenter.default.addObserver(
       self, selector: #selector(screensChanged),
@@ -580,6 +695,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       self, selector: #selector(editorUndoGroupClosed(_:)),
       name: Notification.Name.NSUndoManagerDidCloseUndoGroup, object: editor.undoManager)
     CommandRouter.load()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(shortcutsChanged), name: CommandRouter.didChange, object: nil)
     refreshScreens()
     refreshCameraDockPreferencesForTarget()
     render()
@@ -587,6 +704,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     Task { await script.refreshCloudStatus() }
   }
   required init?(coder: NSCoder) { fatalError("Use init(document:)") }
+
+  override func windowTitle(forDocumentDisplayName displayName: String) -> String {
+    let title = super.windowTitle(forDocumentDisplayName: displayName)
+    return script.isImportedDraft ? title + " — Imported" : title
+  }
 
   private static func currentVoiceCapability() -> VoiceFollowPlatformCapability {
     let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -598,12 +720,42 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       majorVersion: majorVersion, speechTranscriberAvailable: false)
   }
 
-  func present(_ error: Error) { state.status = error.localizedDescription }
+  func present(_ error: Error) {
+    let nsError = error as NSError
+    state.blockedByOtherScript = nsError.domain == "CueGlass" && nsError.code == 2
+    state.status = error.localizedDescription
+    restoreChrome()
+  }
+  func showActiveScript() {
+    if let owner = PresentationCoordinator.shared.owner, owner !== self {
+      owner.window?.deminiaturize(nil)
+      owner.window?.makeKeyAndOrderFront(nil)
+      owner.focusPreview()
+    } else {
+      state.blockedByOtherScript = false
+      refresh()
+    }
+  }
   func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { script.undoManager }
   func perform(_ work: () throws -> Void) {
     do { try work() } catch let error as NSError { present(error) }
   }
+  @objc func focusPreview() {
+    window?.makeFirstResponder(preview)
+    restoreChrome()
+  }
   func toggle() {
+    if session.transportAction == .restart {
+      restart()
+      return
+    }
+    if session.transportAction == .playForward {
+      perform { try session.reverse() }
+    }
+    if session.state == .running || session.state == .countingDown {
+      perform { try session.pause() }
+      return
+    }
     if cameraDock != nil { state.cameraDockReady = false }
     if session.voiceSessionActive {
       if voiceCoordinator?.isCommandPaused == true {
@@ -615,12 +767,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       }
       return
     }
-    guard !script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      state.status = "Type, paste or drop a TXT or RTF script to begin."
-      return
-    }
     perform {
       try claimAndPrepare()
+      focusPreview()
       if session.measuring {
         session.invalidateVoiceStartIntent("Play or Pause")
         pendingVoiceRequest = nil
@@ -630,9 +779,10 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
         } else {
           pendingPlay.toggle()
         }
-        state.status =
+        session.message =
           pendingPlay
           ? "Measuring script… will start when ready" : "Measuring script… start cancelled"
+        refresh()
         return
       }
       session.countdownSeconds = state.countdown
@@ -656,14 +806,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     refresh()
   }
   func stop() {
+    let returningToEditor = session.state != .idle
+    state.browsingScript = false
+    endCalibration()
     pendingVoiceRequest = nil
     voiceCoordinator?.stop()
-    // Stop Take never revives the surface or play state the Dock replaced, but Preview
-    // must come back at the logical size it had before the Dock, not the Dock strip's.
-    cameraDockReturnSurface =
-      cameraDock == nil
-      ? nil
-      : .preview(cameraDockReturnSurface?.logicalSize ?? session.logicalSize, wasRunning: false)
     hideOutput()
     panel?.close()
     panel = nil
@@ -671,13 +818,27 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     pendingResume = false
     pendingAnchor = nil
     state.cameraDockReady = false
-    state.cameraDockFirstUseCalloutVisible = false
     pendingTimedDuration = nil
+    timerCreatedTake = false
+    state.timingError = nil
     session.measuring = false
+    previewStartOffset = nil
     session.stop()
+    preview.reflection.viewport.apply(position: 0)
     PresentationCoordinator.shared.release(self)
-    render()
+    state.style = script.model.readingStyle
+    session.style = state.style
+    render(reusingLocalLayout: true)
     refresh()
+    if returningToEditor, !controlsClosing {
+      if isFocusMode { toggleFocusMode() }
+      window?.makeFirstResponder(editor)
+      if let selection = editingSelection, NSMaxRange(selection) <= editor.string.utf16.count {
+        editor.setSelectedRange(selection)
+        editor.scrollRangeToVisible(selection)
+      }
+    }
+    editingSelection = nil
   }
   func restart() {
     cancelPendingNavigation()
@@ -690,6 +851,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   func adjustSpeed(_ delta: Double) { setSpeed(min(state.maximum, max(2, state.speed + delta))) }
   func setSpeed(_ value: Double) {
     perform {
+      state.timingError = nil
+      timerCreatedTake = false
       let cancelsPendingTimedScroll = pendingTimedDuration != nil
       let hasActiveTimedScroll = session.timedDuration != nil
       try session.speed(value)
@@ -727,7 +890,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       script.setStyle(style)
       replacingEditor = false
       render()
-      session.message = "Paused for layout change"
+      if session.state != .idle { session.message = "Paused for layout change" }
       refresh()
       if let name = style.fontIdentifier, NSFont(name: name, size: style.fontSize) == nil {
         state.status = "Font unavailable — using the system font"
@@ -782,11 +945,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     refresh()
   }
   func enableTimedScrolling(seconds: Double) {
-    perform {
-      if session.state == .idle {
-        try session.prepare(script)
-        render()
-      }
+    let newTake = session.state == .idle
+    do {
+      try claimAndPrepare()
+      state.timingError = nil
+      timerCreatedTake = newTake || (pendingTimedDuration != nil && timerCreatedTake)
       if session.measuring {
         session.invalidateVoiceStartIntent("Timed Scrolling")
         pendingVoiceRequest = nil
@@ -795,16 +958,82 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
         refresh()
         return
       }
+      _ = applyTimedScrolling(seconds)
+    } catch { present(error) }
+  }
+  private func applyTimedScrolling(_ seconds: Double) -> Bool {
+    pendingTimedDuration = nil
+    let wasNew = timerCreatedTake
+    timerCreatedTake = false
+    do {
       try session.enableTimed(seconds: seconds)
       refresh()
+      return true
+    } catch {
+      let hint = durationHint()
+      if wasNew && output == nil && floating == nil { stop() }
+      let message = [error.localizedDescription, hint].compactMap { $0 }.joined(separator: " ")
+      state.timingError = message
+      setPersistentStatus(message)
+      return false
     }
   }
+  func turnOffTimedScrolling() {
+    let abandon =
+      pendingTimedDuration != nil && timerCreatedTake && output == nil && floating == nil
+    pendingTimedDuration = nil
+    timerCreatedTake = false
+    state.timingError = nil
+    if abandon {
+      stop()
+    } else {
+      perform {
+        try session.disableTimed(restoring: script.model.preferredSpeedLinesPerMinute)
+        setPersistentStatus("Timed Scrolling off")
+      }
+    }
+  }
+  private func durationHint() -> String? {
+    guard !state.measuringPreview, let range = session.durationRange else { return nil }
+    let minimum = ceil(range.lowerBound)
+    let maximum = floor(range.upperBound)
+    guard minimum <= maximum else { return "Choose a shorter passage or adjust the maximum pace." }
+    if minimum == maximum { return "Choose \(Int(minimum)) s." }
+    return "Choose \(Int(minimum).formatted()) to \(Int(maximum).formatted()) seconds."
+  }
+  private func canBeginTake() -> Bool {
+    guard session.snapshot == nil && !script.hasReadableSource else { return true }
+    window?.makeFirstResponder(editor)
+    present(ScriptDocument.emptyScriptError)
+    return false
+  }
   private func claimAndPrepare() throws {
+    endCalibration()
+    guard canBeginTake() else { throw ScriptDocument.emptyScriptError }
     try PresentationCoordinator.shared.claim(self)
+    state.blockedByOtherScript = false
     do {
       if session.state == .idle {
+        editingSelection = editor.selectedRange()
+        let anchor =
+          sample?.revision == script.revision && authoritative.currentPosition > 0
+          ? authoritative.captureAnchor() : nil
         try session.prepare(script)
-        render()
+        if let id = session.snapshot?.id {
+          if let offset = previewStartOffset {
+            pendingAnchor = ReadingAnchor(snapshotID: id, utf16Offset: offset)
+          } else if let anchor {
+            pendingAnchor = ReadingAnchor(
+              snapshotID: id, utf16Offset: anchor.utf16Offset,
+              intraLineFraction: anchor.intraLineFraction)
+          } else {
+            pendingAnchor = nil
+          }
+        }
+        previewStartOffset = nil
+        state.measuringPreview = false
+        render(reusingLocalLayout: true)
+        focusPreview()
       }
     } catch {
       if session.state == .idle { PresentationCoordinator.shared.release(self) }
@@ -815,10 +1044,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     guard let coordinator = voiceCoordinator else { return }
     if resume, coordinator.isCommandPaused {
       coordinator.resumeSpokenCommandPause()
-      return
-    }
-    guard !script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      state.status = "Type, paste or drop a TXT or RTF script to begin."
       return
     }
     do {
@@ -906,6 +1131,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.voiceActive = coordinator.isActive
     state.voiceSuspended = coordinator.isSuspended
     state.voiceMessage = voiceMessage(for: coordinator.state)
+    panel?.showMicrophoneStatus(state.voiceState.microphoneLabel != nil)
+    if state.voiceState.microphoneLabel != nil { restoreChrome() }
+    scheduleTransitionAnnouncement()
   }
   private func voiceMessage(for state: VoiceFollowUIState) -> String {
     switch state {
@@ -926,8 +1154,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     case .listening: "Listening · audio is not recorded"
     case .holding(let reason): reason
     case .commandPaused:
-      "Paused · say ‘CueGlass, resume’ or ‘Prompter, resume’ · microphone active for commands"
-    case .suspended(let reason): "Following paused · \(reason) · microphone closed"
+      "Say “CueGlass, resume” or “Prompter, resume” to continue."
+    case .suspended(let reason): "Following paused · \(reason)"
     case .failed(let message): message
     }
   }
@@ -939,19 +1167,42 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     preview.layer?.backgroundColor = color.cgColor
     output?.window?.backgroundColor = color
   }
-  func render() {
+  func render(reusingLocalLayout: Bool = false) {
+    guard !controlsClosing else { return }
     renderGeneration += 1
     let generation = renderGeneration
     let snapshot: ScriptSnapshot
     if let take = session.snapshot {
+      state.measuringPreview = false
       snapshot = take
     } else {
+      if sample?.revision != script.revision {
+        clearRehearsalMark()
+        session.clearPreview()
+      } else if authoritative.currentPosition > 0, previewStartOffset == nil {
+        previewStartOffset = authoritative.captureAnchor()?.utf16Offset
+      }
       snapshot = ScriptSnapshot(
         id: UUID(), documentID: script.model.documentID, revision: script.revision,
         attributed: script.source.copy() as! NSAttributedString)
       sample = snapshot
     }
     let style = session.state == .idle ? state.style : session.style
+    if reusingLocalLayout, output == nil, floating == nil,
+      let layout = preview.reflection.viewport.reuseLocalLayout(
+        for: snapshot, style: style, size: session.logicalSize)
+    {
+      pendingAnchor = nil
+      state.measuringPreview = false
+      if session.state == .idle { session.preferredLPM = script.model.preferredSpeedLinesPerMinute }
+      perform {
+        try session.updateLayout(
+          end: layout.end, paragraphs: layout.paragraphs, wordCount: layout.words,
+          lineCount: layout.lines, position: authoritative.currentPosition)
+        applyCurrentPosition()
+      }
+      return
+    }
     if let cameraDock {
       if let size = cameraDock.updateCameraDockPresentation(style: style) {
         session.logicalSize = size
@@ -980,6 +1231,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     preview.reflection.viewport.configure(
       snapshot: snapshot, style: style, size: session.logicalSize,
       guideFractionOverride: dockLayout?.guideFraction)
+    state.wordCount = preview.reflection.viewport.metrics.wordCount
     output?.reflection.viewport.configure(
       snapshot: snapshot, style: style, size: session.logicalSize)
     floating?.root?.logicalSize = session.logicalSize
@@ -987,6 +1239,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       snapshot: snapshot, style: style, size: session.logicalSize,
       guideFractionOverride: dockLayout?.guideFraction,
       fadesTopEdge: cameraDock == nil)
+    if state.highContrastText { updatePromptContrast() }
     for (viewport, reflection) in [
       (preview.reflection.viewport, preview.reflection),
       (output?.reflection.viewport, output?.reflection),
@@ -1006,88 +1259,156 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     reflect()
     preview.layoutSubtreeIfNeeded()
     applyCurrentPosition()
-    if session.snapshot != nil {
+    if session.snapshot == nil {
+      measurePreview(generation: generation, snapshot: snapshot)
+    } else {
       session.measuring = true
-      // The first pass establishes the text view extent. The geometry query settles
-      // its viewport before a second bounded pass records final fragment positions.
       let measured = authoritative
-      measured.measure { [weak self] _, _, _, _ in
+      measured.measureSettledLayout { [weak self] end, paragraphs, words, lines in
         guard let self, self.renderGeneration == generation else { return }
         guard measured === self.authoritative else { return self.render() }
-        _ = measured.captureAnchor()
-        measured.measure { [weak self] end, paragraphs, words, lines in
-          guard let self, self.renderGeneration == generation else { return }
-          guard measured === self.authoritative else { return self.render() }
-          self.session.measuring = false
-          self.perform {
-            _ = self.authoritative.captureAnchor()
-            let position = self.pendingAnchor.flatMap { self.authoritative.restore($0) }
-            self.pendingAnchor = nil
-            try self.session.updateLayout(
-              end: end, paragraphs: paragraphs, wordCount: words, lineCount: lines,
-              position: position)
-            self.applyCurrentPosition()
-          }
-          if let seconds = self.pendingTimedDuration {
-            self.pendingTimedDuration = nil
-            self.perform { try self.session.enableTimed(seconds: seconds) }
-          }
-          if self.pendingResume {
-            self.pendingResume = false
-            self.resumeAfterMeasurement()
-          } else if self.pendingPlay {
-            self.pendingPlay = false
-            self.toggle()
-          }
-          if let request = self.pendingVoiceRequest {
-            self.pendingVoiceRequest = nil
-            if self.session.isCurrentVoiceStartIntent(request.intent),
-              let coordinator = self.voiceCoordinator
-            {
-              self.beginVoiceFollow(coordinator, request: request)
-            }
-          }
-          self.refresh()
+        self.session.measuring = false
+        self.perform {
+          _ = self.authoritative.captureAnchor()
+          let position = self.pendingAnchor.flatMap { self.authoritative.restore($0) }
+          self.pendingAnchor = nil
+          try self.session.updateLayout(
+            end: end, paragraphs: paragraphs, wordCount: words, lineCount: lines,
+            position: position)
+          self.applyCurrentPosition()
         }
+        if let seconds = self.pendingTimedDuration {
+          guard self.applyTimedScrolling(seconds) else {
+            self.pendingPlay = false
+            self.pendingResume = false
+            self.refresh()
+            return
+          }
+        }
+        if self.pendingResume {
+          self.pendingResume = false
+          self.resumeAfterMeasurement()
+        } else if self.pendingPlay {
+          self.pendingPlay = false
+          self.toggle()
+        }
+        if let request = self.pendingVoiceRequest {
+          self.pendingVoiceRequest = nil
+          if self.session.isCurrentVoiceStartIntent(request.intent),
+            let coordinator = self.voiceCoordinator
+          {
+            self.beginVoiceFollow(coordinator, request: request)
+          }
+        }
+        self.refresh()
       }
     }
   }
+  private func measurePreview(generation: Int, snapshot: ScriptSnapshot) {
+    guard output == nil, floating == nil, !state.calibrating else { return }
+    let viewport = preview.reflection.viewport
+    state.measuringPreview = state.wordCount > 0
+    guard state.measuringPreview else {
+      session.clearPreview()
+      updateReadout()
+      return
+    }
+    viewport.measureSettledLayout { [weak self, weak viewport] end, paragraphs, words, lines in
+      guard let self, let viewport, self.session.state == .idle,
+        generation == self.renderGeneration, snapshot.revision == self.script.revision
+      else { return }
+      self.state.measuringPreview = false
+      self.perform {
+        let position = self.previewStartOffset.flatMap {
+          viewport.restore(ReadingAnchor(snapshotID: snapshot.id, utf16Offset: $0))
+        }
+        self.previewStartOffset = nil
+        self.session.style = self.state.style
+        self.session.preferredLPM = self.script.model.preferredSpeedLinesPerMinute
+        try self.session.updateLayout(
+          end: end, paragraphs: paragraphs, wordCount: words,
+          lineCount: lines, position: position)
+        self.applyCurrentPosition()
+      }
+    }
+  }
+
   func applyCurrentPosition() {
     perform {
       let p = try session.position(at: session.effectiveTime)
       preview.reflection.viewport.apply(position: p)
       output?.reflection.viewport.apply(position: p)
       floating?.reflection.viewport.apply(position: p)
+      updateEditorParagraph()
     }
+  }
+  @objc private func loadOperatorPreferences() {
+    let preferences = OperatorPreferences.shared
+    state.fineStep = preferences.fineStep
+    state.jumpStep = preferences.jumpStep
+    state.hideControls = preferences.hideControls
+  }
+  @objc private func shortcutsChanged() {
+    refresh()
+    tourStorage?.refreshHints()
   }
   func refresh() {
     syncVoiceState()
     state.active = session.state != .idle
+    state.empty = !state.active && !script.hasReadableSource
+    state.canInsertSample = script.source.length == 0
+    focusButton.isEnabled = !state.empty || isFocusMode
+    focusStopButton.isHidden = !isFocusMode || !state.active
+    preview.showsEmptyState = state.empty && !state.calibrating
+    if state.empty && isFocusMode && !controlsClosing { toggleFocusMode() }
     state.running = session.state == .running || session.state == .countingDown
     state.pending = session.pendingRevision
+    state.action = session.transportAction
+    state.timedDuration = session.timedDuration
+    state.durationHint = durationHint()
+    for viewport in [
+      preview.reflection.viewport, output?.reflection.viewport,
+      floating?.reflection.viewport,
+    ].compactMap({ $0 }) {
+      viewport.showCountdown(session.countdownDigit)
+    }
     floating?.root?.updateCameraDockControls()
+    if state.active && editor.isEditable { editor.breakUndoCoalescing() }
+    script.scriptUndo?.sourceLocked = state.active
     editor.isEditable = !state.active
     editor.showsTake = state.active
     editorBanner.isHidden = !state.active
     editor.needsDisplay = true
     for button in [playToolbarButton, panel?.playButton].compactMap({ $0 }) {
       button.image = NSImage(
-        systemSymbolName: session.state == .countingDown
-          ? "xmark" : state.running ? "pause.fill" : "play.fill",
-        accessibilityDescription: "Play or pause")
-      button.toolTip =
-        "Play / Pause · "
-        + CommandRouter.map.bindings.filter { $0.command == .toggle }.map { $0.chord.label }.joined(
-          separator: " · ")
+        systemSymbolName: state.action.symbol,
+        accessibilityDescription: state.action.rawValue)
+      button.setAccessibilityLabel(state.action.rawValue)
     }
     refreshStatus()
+    if mustShowControls { restoreChrome() }
     // The window subtitle is operator-facing: a local-only build is simply "On This Mac".
     state.cloud = containerID.isEmpty ? "On This Mac" : script.cloudStatus.rawValue
     preview.reflection.viewport.driver?.authoritative = output == nil && floating == nil
     preview.reflection.viewport.driver?.update()
     output?.reflection.viewport.driver?.update()
     floating?.reflection.viewport.driver?.update()
-    floating?.window?.ignoresMouseEvents = state.clickThrough && session.state == .running
+    state.dockLive = cameraDock != nil
+    let previousDestination = state.liveDestination
+    state.liveDestination =
+      output != nil
+      ? output?.window?.screen?.localizedName ?? "Display"
+      : cameraDock != nil
+        ? "Camera Dock"
+        : floating != nil ? "Floating Window" : nil
+    if previousDestination != state.liveDestination,
+      let menu = NSApp.mainMenu?.item(withTitle: "Present")?.submenu
+    {
+      menu.delegate?.menuNeedsUpdate?(menu)
+    }
+    updatePreviewCaption()
+    floating?.window?.ignoresMouseEvents =
+      cameraDock == nil && state.clickThrough && session.state == .running
     state.speed = min(
       state.maximum,
       session.state == .idle ? script.model.preferredSpeedLinesPerMinute : session.preferredLPM)
@@ -1117,10 +1438,16 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       } ?? []
     for button in toolbarButtons + (panel?.transportButtons ?? []) {
       if let command = button.playbackCommand {
-        button.toolTip =
-          command.title + " · "
-          + CommandRouter.map.bindings.filter { $0.command == command }.map { $0.chord.label }
-          .joined(separator: " · ")
+        let help = CommandRouter.help(
+          for: command, action: command == .toggle ? state.action.rawValue : nil)
+        button.toolTip = help
+        switch command {
+        case .nextParagraph, .previousParagraph:
+          button.isEnabled = !state.measuringPreview && !session.paragraphPositions.isEmpty
+        case .restart, .reverse: button.isEnabled = !state.empty
+        default: button.isEnabled = true
+        }
+        button.setAccessibilityHelp(help)
       }
     }
     updateReadout()
@@ -1128,10 +1455,35 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     updateProgressTimer()
     updateFloatingOptions()
     tourStorage?.stopIfBlocked()
+    scheduleTransitionAnnouncement()
   }
+
+  private func scheduleTransitionAnnouncement() {
+    guard !controlsClosing, !announcementQueued, NSWorkspace.shared.isVoiceOverEnabled else {
+      return
+    }
+    // Coalesce prepare, play and voice callbacks that occur in one turn.
+    announcementQueued = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.announcementQueued = false
+      let next = OperatorTransition(
+        playback: self.session.state, action: self.session.transportAction,
+        voice: self.state.voiceState,
+        pendingRevision: self.session.pendingRevision, destination: self.state.liveDestination)
+      let text = next.announcement(after: self.announcedTransition)
+      self.announcedTransition = next
+      guard let text, !self.controlsClosing else { return }
+      let windows = [self.window, self.panel?.window, self.floating?.window, self.output?.window]
+      OperatorAnnouncement.post(text, in: windows.compactMap { $0 }.first { $0.isKeyWindow })
+    }
+  }
+
   private func refreshStatus() {
     state.status = session.message + (script.notice.isEmpty ? "" : " · " + script.notice)
     if let notice = PresentationFont.notice(state.style) { state.status += " · " + notice }
+    state.hasNotice =
+      session.notice != nil || !script.notice.isEmpty || PresentationFont.notice(state.style) != nil
   }
   private func setPersistentStatus(_ message: String) {
     session.message = message
@@ -1148,24 +1500,52 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     } else {
       floating?.reflection.horizontal = state.horizontal
       floating?.reflection.vertical = state.vertical
+      floating?.root?.needsLayout = true
     }
     output?.reflection.horizontal = state.horizontal
     output?.reflection.vertical = state.vertical
     // A calibrated preview shows what the live surface shows. Camera Dock never mirrors and
     // replaces the reading guide with its own emphasis, so the preview follows it.
+    for container in [preview.reflection, output?.reflection, floating?.reflection].compactMap({
+      $0
+    }) {
+      container.calibrationTarget.guideFraction = state.style.readingGuideFraction
+      container.calibrationTarget.isHidden = !state.calibrating
+    }
     let dockLive = floating?.isCameraDock == true
     preview.reflection.horizontal = state.calibrated && state.horizontal && !dockLive
     preview.reflection.vertical = state.calibrated && state.vertical && !dockLive
-    preview.reflection.viewport.hidesReadingGuide = state.calibrated && dockLive
+    preview.reflection.viewport.hidesReadingGuide =
+      preview.showsEmptyState || (state.calibrated && dockLive)
     preview.reflection.viewport.updateReadingGuideVisibility()
     updatePreviewCaption()
   }
 
   private func updatePreviewCaption() {
-    previewCaption.stringValue = Self.previewCaption(
-      screen: output?.window?.screen?.localizedName ?? floating?.window?.screen?.localizedName,
-      size: session.logicalSize,
-      mirrored: preview.reflection.horizontal || preview.reflection.vertical)
+    let mirrored = preview.reflection.horizontal || preview.reflection.vertical
+    let screen = output?.window?.screen?.localizedName ?? floating?.window?.screen?.localizedName
+    let destination =
+      output != nil
+      ? (screen ?? "Display")
+      : cameraDock != nil ? "Camera Dock" : floating == nil ? nil : "Floating Window"
+    let live = output?.reflection ?? floating?.reflection
+    let liveMirror = live.map { $0.horizontal || $0.vertical }
+    var caption = Self.previewCaption(
+      screen: destination, size: session.logicalSize, mirrored: mirrored)
+    if let liveMirror, liveMirror != mirrored {
+      caption =
+        "Preview · \(mirrored ? "Mirrored" : "Unmirrored") · Output \(liveMirror ? "mirrored" : "unmirrored")"
+    }
+    previewCaption.stringValue = caption
+    var details = [caption]
+    if let screen, screen != destination { details.append(screen) }
+    if liveMirror != nil && liveMirror != mirrored, let destination {
+      details.append(destination)
+      details.append("\(Int(session.logicalSize.width)) × \(Int(session.logicalSize.height))")
+    }
+    details.append("Scaled to fit. Line breaks match the prompt.")
+    previewCaption.toolTip = details.joined(separator: "\n")
+    previewCaption.setAccessibilityHelp(previewCaption.toolTip)
   }
   static let unnamedPresentSurface = "Present"
   static let presentDisplayDisconnectedRetained =
@@ -1173,11 +1553,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   static let presentingStoppedRetained = "Presenting stopped — position retained"
   static let presentDisplayDisconnectedChoose =
     "Present display disconnected — choose a display"
-  /// The stage caption follows the Quiet Studio board: what the stage shows, which display,
-  /// the exact logical size, and whether the operator sees it mirrored.
   static func previewCaption(screen: String?, size: CGSize, mirrored: Bool) -> String {
-    "Present preview · \(screen ?? "Local") \(Int(size.width)) × \(Int(size.height))"
-      + " · exact present layout, scaled · shown \(mirrored ? "mirrored" : "unmirrored")"
+    let orientation = mirrored ? "Mirrored" : "Unmirrored"
+    let title =
+      screen.map { "Preview · \(orientation) · \($0)" } ?? "Local Preview · \(orientation)"
+    return title + " · \(Int(size.width)) × \(Int(size.height))"
   }
   func loadLatest() {
     perform {
@@ -1185,6 +1565,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       // Load Latest is an explicit command: capture the current view, not an earlier intent.
       let anchor = authoritative.captureAnchor()
       try session.loadLatest(script)
+      if oldText != session.snapshot?.attributed.string { clearRehearsalMark() }
       cancelPendingNavigation()
       pendingPlay = false
       pendingResume = false
@@ -1198,51 +1579,89 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       refresh()
     }
   }
+  /// Nominal capacity of the chosen destination. Paragraph gaps and mixed
+  /// font sizes in the script can reduce the number of full lines in view.
+  var calibrationLineEstimate: Int {
+    let advance = PresentationFont.lineAdvance(state.style)
+    return Int(session.logicalSize.height / max(1, advance))
+  }
   func calibration() {
-    guard session.state == .idle else {
-      state.status = "Stop the take before loading calibration"
+    if state.calibrating {
+      endCalibration()
       return
     }
-    script.replaceSource(
-      NSAttributedString(
-        string:
-          "UP ↑\nLEFT ← 1. CueGlass → RIGHT\n2. Read this asymmetric line\n3. ABC 123 →\nDOWN ↓",
-        attributes: [.font: NSFont.systemFont(ofSize: 18)]))
+    guard !state.running, !session.measuring, !session.voiceSessionActive, cameraDock == nil else {
+      state.status = "Pause playback and stop Follow Voice or Camera Dock to check alignment."
+      return
+    }
+    state.calibrating = true
+    if session.state == .idle { calibrationPreviewSize = session.logicalSize }
+    reflect()
+    focusPreview()
+  }
+  func endCalibration() {
+    guard state.calibrating else { return }
+    state.calibrating = false
+    if let size = calibrationPreviewSize {
+      calibrationPreviewSize = nil
+      output?.onClose = nil
+      output?.close()
+      output = nil
+      PresentationCoordinator.shared.release(self)
+      if session.logicalSize != size {
+        session.logicalSize = size
+        render()
+      }
+    }
+    reflect()
+    refresh()
   }
   static let presentOnOperatorScreenNotice =
     "This screen will be covered. Press Escape or choose Stop Presenting to return."
   func showOutput(confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
-    if output != nil {
-      hideOutput()
-      return
-    }
+    presentOnDisplay(state.selectedDisplay, confirm: confirm)
+  }
+  func presentOnDisplay(
+    _ key: String, confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+  ) {
+    if let output, String(output.displayID) == key { return }
+    guard state.calibrating || canBeginTake() else { return }
     let displays = displayProvider()
     guard
       let display = displays.first(where: {
-        $0.selectionKey == state.selectedDisplay
+        $0.selectionKey == key
       })
     else {
       state.status = "Saved display not connected — choose a display"
       return
     }
-    if display.screen == window?.screen {
-      let alert = NSAlert()
-      alert.messageText = "Present on the operator screen?"
-      alert.informativeText = Self.presentOnOperatorScreenNotice
-      alert.addButton(withTitle: "Present")
-      alert.addButton(withTitle: "Cancel")
-      guard confirm(alert) == .alertFirstButtonReturn else { return }
+    guard confirmOperatorScreen(display, confirm: confirm) else { return }
+    // Confirmation can run a nested event loop during a display disconnect.
+    guard
+      let display = displayProvider().first(where: {
+        $0.id == display.id && $0.preference == display.preference && $0.screen === display.screen
+      })
+    else {
+      state.status = Self.presentDisplayDisconnectedChoose
+      return
     }
     perform {
-      try claimAndPrepare()
-      cameraDockReturnSurface = nil
-      state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
+      if state.calibrating {
+        try PresentationCoordinator.shared.claim(self)
+      } else {
+        try claimAndPrepare()
+      }
+      let next = OutputWindowController(display: display)
       let wasRunning = !session.voiceSessionActive && (session.state == .running || pendingResume)
       try session.pause()
       preservePreparationAnchor()
       pendingPlay = false
       pendingResume = wasRunning
+      selectDisplay(display.selectionKey)
+      output?.onClose = nil
+      output?.close()
+      cameraDockReturnSurface = nil
+      state.cameraDockReady = false
       let dockWasLive = cameraDock != nil
       floating?.onClose = nil
       floating?.close()
@@ -1250,7 +1669,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       // The Dock kept the inspector on its own display; the picker may now name another.
       if dockWasLive { refreshCameraDockPreferencesForTarget(displays: displays) }
       session.logicalSize = display.screen.frame.size
-      let next = OutputWindowController(display: display)
       output = next
       (next.window as? OutputWindow)?.operatorController = self
       next.reflection.viewport.driver = DisplayLinkDriver(
@@ -1262,61 +1680,112 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       next.showWindow(nil)
       next.window?.orderFrontRegardless()
       window?.makeKeyAndOrderFront(nil)
+      focusPreview()
       if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
         UserDefaults.standard.set(
           try JSONEncoder().encode(display.preference), forKey: "displayPreference")
       }
-      showControls()
-      refresh()
+      if state.calibrating { refresh() } else { showControls() }
     }
   }
+  private func confirmOperatorScreen(
+    _ display: DisplayDescriptor, confirm: (NSAlert) -> NSApplication.ModalResponse
+  ) -> Bool {
+    guard display.screen == window?.screen else { return true }
+    let alert = NSAlert()
+    alert.messageText = "Present on the operator screen?"
+    alert.informativeText = Self.presentOnOperatorScreenNotice
+    alert.addButton(withTitle: "Present")
+    alert.addButton(withTitle: "Cancel")
+    return confirm(alert) == .alertFirstButtonReturn
+  }
+
+  var returnFromDockTitle: String? {
+    guard cameraDock != nil, let destination = cameraDockReturnSurface else { return nil }
+    let name: String
+    switch destination {
+    case .preview: name = "Local Preview"
+    case .floating: name = "Floating Window"
+    case .output(_, let preference, _, _): name = preference?.name ?? "Previous Display"
+    }
+    return "Return to \(name)" + (destination.wasRunning ? " and Resume" : " Paused")
+  }
+
   func hideOutput() {
-    if let cameraDock {
-      let destination =
-        cameraDockReturnSurface ?? .preview(session.logicalSize, wasRunning: false)
-      pendingAnchor = cameraDock.reflection.viewport.captureAnchor() ?? pendingAnchor
-      cameraDockReturnSurface = nil
-      cameraDock.onClose = nil
-      cameraDock.close()
-      floating = nil
-      refreshCameraDockPreferencesForTarget()
-      state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
-      perform {
-        try session.pause()
-        preservePreparationAnchor()
-        pendingPlay = false
-        pendingResume = destination.wasRunning
-      }
-      switch destination {
-      case .floating(_, _):
-        showFloating()
-      case .output(let displayKey, let size, _):
-        // The return display was closed with Output when the Dock opened, so display loss
-        // no longer tracked it. If it is gone, Preview takes the saved size and anchor.
-        let message = Self.presentDisplayDisconnectedRetained
-        guard displayProvider().contains(where: { $0.selectionKey == displayKey }) else {
-          pendingResume = false
-          returnToPreview(size: size)
-          setPersistentStatus(message)
-          return
-        }
-        selectDisplay(displayKey)
-        showOutput(confirm: { _ in .alertFirstButtonReturn })
-        if output == nil {
-          pendingResume = false
-          returnToPreview(size: size)
-          setPersistentStatus(message)
-        }
-      case .preview(let size, _):
-        returnToPreview(size: size)
-      }
+    endCalibration()
+    if cameraDock != nil {
+      leaveCameraDock(
+        for: .preview(
+          cameraDockReturnSurface?.logicalSize ?? session.logicalSize, wasRunning: false))
       return
     }
     output?.close()
     floating?.close()
     floating = nil
     refresh()
+  }
+
+  @objc func returnFromCameraDock() {
+    guard let dock = cameraDock, let destination = cameraDockReturnSurface else { return }
+    if case .output(let key, let preference, let size, _) = destination {
+      let fallback = CameraDockReturnSurface.preview(size, wasRunning: false)
+      guard
+        let display = displayProvider().first(where: {
+          $0.selectionKey == key && $0.preference == preference
+        })
+      else {
+        leaveCameraDock(for: fallback)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+        return
+      }
+      guard confirmOperatorScreen(display, confirm: confirmPresentation), cameraDock === dock else {
+        return
+      }
+      guard
+        displayProvider().contains(where: {
+          $0.id == display.id && $0.preference == preference && $0.screen === display.screen
+        })
+      else {
+        leaveCameraDock(for: fallback)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+        return
+      }
+    }
+    leaveCameraDock(for: destination)
+  }
+
+  private func leaveCameraDock(for destination: CameraDockReturnSurface) {
+    guard let cameraDock else { return }
+    preservePreparationAnchor()
+    cameraDockReturnSurface = nil
+    cameraDock.onClose = nil
+    cameraDock.close()
+    floating = nil
+    refreshCameraDockPreferencesForTarget()
+    state.cameraDockReady = false
+    perform {
+      try session.pause()
+      pendingPlay = false
+      pendingResume = destination.wasRunning
+    }
+    switch destination {
+    case .floating:
+      showFloating()
+    case .output(let displayKey, let preference, let size, _):
+      // The explicit return already confirmed coverage of this exact display.
+      if displayProvider().contains(where: {
+        $0.selectionKey == displayKey && $0.preference == preference
+      }) {
+        presentOnDisplay(displayKey, confirm: { _ in .alertFirstButtonReturn })
+      }
+      if output == nil {
+        pendingResume = false
+        returnToPreview(size: size)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+      }
+    case .preview(let size, _):
+      returnToPreview(size: size)
+    }
   }
   private func returnToPreview(size: CGSize) {
     perform {
@@ -1331,9 +1800,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
   }
   func outputClosed() {
-    perform { try session.pauseSafely(Self.presentingStoppedRetained) }
-    output?.reflection.viewport.driver?.stop()
     output = nil
+    endCalibration()
+    perform { try session.pauseSafely(Self.presentingStoppedRetained) }
     refresh()
   }
   @objc func screensChanged() {
@@ -1379,7 +1848,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       refreshCameraDockPreferencesForTarget()
       session.logicalSize = restoredSize
       state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
       refresh()
       state.status = "Camera Dock display disconnected — position retained"
       return
@@ -1441,7 +1909,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   func displayName(_ key: String) -> String {
     guard
-      let d = DisplayDescriptor.all().first(where: {
+      let d = displayProvider().first(where: {
         $0.selectionKey == key
       })
     else { return "Disconnected" }
@@ -1463,6 +1931,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   @objc func documentChanged() {
     session.changed(script)
+    if session.pendingRevision && pendingTimedDuration != nil {
+      pendingTimedDuration = nil
+      timerCreatedTake = false
+      state.timingError = "The script changed. Load the new version or choose a time for this take."
+    }
     if !replacingEditor {
       let source = script.source
       if !editor.attributedString().isEqual(to: source) {
@@ -1477,9 +1950,11 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       }
     }
     if session.state == .idle && !replacingEditor {
-      state.style = script.model.readingStyle
-      session.style = script.model.readingStyle
-      render()
+      if state.style != script.model.readingStyle || sample?.revision != script.revision {
+        state.style = script.model.readingStyle
+        session.style = script.model.readingStyle
+        render()
+      }
     } else if !replacingEditor, session.snapshot?.revision == script.revision {
       syncStyleAfterUndo()
     }
@@ -1490,10 +1965,55 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     replacingEditor = true
     script.replaceSource(editor.attributedString(), registerUndo: false)
     replacingEditor = false
+    scheduleEditorPreview()
   }
-  func openDrop(_ url: URL) {
-    NSDocumentController.shared.openDocument(withContentsOf: url, display: true) {
-      [weak self] _, _, error in if let error { self?.present(error) }
+  private func scheduleEditorPreview() {
+    clearRehearsalMark()
+    if state.timingError != nil {
+      state.timingError = nil
+      session.clearPreviewNotice()
+    }
+    editor.decoration.needsDisplay = true
+    session.clearPreview()
+    // The editor and document are already current. Let a burst of typing settle
+    // before preparing a long prompt. Play and Start Here use the latest source
+    // immediately, even if the delayed preview hasn't run yet.
+    let revision = script.revision
+    let longScript = script.source.length >= 50_000
+    if longScript {
+      state.measuringPreview = !state.empty
+      updateReadout()
+    }
+    let delay = longScript ? 0.16 : 0
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, !self.controlsClosing, self.session.state == .idle,
+        self.script.revision == revision, self.sample?.revision != revision
+      else { return }
+      self.render()
+      self.refresh()
+    }
+  }
+  func openDrop(_ urls: [URL]) {
+    Task { @MainActor [weak self] in
+      var latest: OperatorWindowController?
+      let failures = await ScriptDrop.open(urls) { url in
+        if latest != nil, let live = PresentationCoordinator.shared.owner, live.state.running {
+          // Opening a window can finish synchronously. Give the display link a
+          // frame between windows, with a bound for hidden or blocked displays.
+          let previous = live.session.lastPresentedTarget
+          for _ in 0..<6 {
+            guard live.state.running, live.session.lastPresentedTarget == previous else { break }
+            try await Task.sleep(for: .milliseconds(10))
+          }
+        }
+        let (document, _) = try await NSDocumentController.shared.openDocument(
+          withContentsOf: url, display: true)
+        latest = document.windowControllers.compactMap { $0 as? OperatorWindowController }.first
+      }
+      guard !failures.isEmpty, let owner = latest ?? self else { return }
+      // A modal alert would take the keyboard away from a live take.
+      owner.state.dropFailures.append(contentsOf: failures)
+      OperatorAnnouncement.post(owner.state.dropSummary, in: owner.window)
     }
   }
   var containerID: String { AppDelegate.iCloudContainerIdentifier() }
@@ -1537,6 +2057,9 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
   }
   func windowWillClose(_ notification: Notification) {
+    controlsClosing = true
+    inspectorPopover?.close()
+    renderGeneration += 1
     tourStorage?.end()
     progressTimer?.invalidate()
     progressTimer = nil
@@ -1548,8 +2071,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
 
 extension OperatorWindowController {
   func execute(_ command: PlaybackCommand) {
-    lastPointerTime = session.clock()
-    restoreChrome()
+    recordInteraction()
     switch command {
     case .toggle: toggle()
     case .faster: adjustSpeed(state.fineStep)
@@ -1558,12 +2080,14 @@ extension OperatorWindowController {
     case .jumpSlower: adjustSpeed(-state.jumpStep)
     case .restart: restart()
     case .nextParagraph:
+      guard !state.measuringPreview && !session.paragraphPositions.isEmpty else { return }
       cancelPendingNavigation()
       perform {
         try session.step(forward: true)
         applyCurrentPosition()
       }
     case .previousParagraph:
+      guard !state.measuringPreview && !session.paragraphPositions.isEmpty else { return }
       cancelPendingNavigation()
       perform {
         try session.step(forward: false)
@@ -1572,8 +2096,11 @@ extension OperatorWindowController {
     case .reverse:
       cancelPendingNavigation()
       perform {
+        let canceled = pendingTimedDuration != nil
         pendingTimedDuration = nil
+        state.timingError = nil
         try session.reverse()
+        if canceled { session.message = "Timed Scrolling canceled by direction change" }
         refresh()
       }
     case .exit: hideOutput()
@@ -1582,15 +2109,16 @@ extension OperatorWindowController {
   }
   func showControls() {
     if panel == nil { panel = ControlPanelController(controller: self) }
+    panel?.showMicrophoneStatus(state.voiceState.microphoneLabel != nil)
     panel?.placeSafely()
     refresh()
   }
 
-  static let cameraDockExplainerSeenKey = "cameraDockExplainerSeen"
+  static let cameraDockExplainerSeenKey = "cameraDockShareAcknowledged"
   static let cameraDockExplainer =
-    "Camera Dock is a black island anchored to the top of the display around the camera housing: the MacBook notch, or an emulated housing on displays without one. The prompt text stays below the housing band, with the Dock controls beside the housing. Turn the island off for a plain tray below the menu bar. The prompt may be visible in screen recordings and full-display shares. CueGlass does not access the camera or microphone for Camera Dock."
+    "Camera Dock is anchored to the top of the display. The prompt stays below the housing band. Turn off the notch island for a plain tray. The prompt may be visible in screen recordings and full-display shares. Camera Dock does not access the camera or microphone."
   static let cameraDockCaptureDisclosure =
-    "The prompt may appear in screen recordings and full-display shares."
+    "This prompt may appear in full-screen shares and recordings."
 
   var cameraDockMenuTitle: String {
     cameraDockMenuTitle(for: displayProvider())
@@ -1605,16 +2133,7 @@ extension OperatorWindowController {
 
   func selectPresentationSurface(_ surface: String) {
     switch surface {
-    case "preview":
-      if cameraDock != nil {
-        let wasRunning = cameraDockReturnSurface?.wasRunning ?? false
-        cameraDockReturnSurface = .preview(
-          cameraDockReturnSurface?.logicalSize ?? session.logicalSize,
-          wasRunning: wasRunning)
-        hideOutput()
-      } else if output != nil || floating != nil {
-        hideOutput()
-      }
+    case "preview": hideOutput()
     case "output": showOutput()
     case "floating": showFloating()
     case "cameraDock":
@@ -1674,15 +2193,24 @@ extension OperatorWindowController {
       ? cameraDockPlacementMap : nil
   }
 
-  func acknowledgeCameraDockExplainer() {
-    cameraDockFirstUseAcknowledgedInProcess = true
-    state.cameraDockFirstUseCalloutVisible = false
-    guard ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" else { return }
-    UserDefaults.standard.set(true, forKey: Self.cameraDockExplainerSeenKey)
+  private func confirmCameraDock(on display: DisplayDescriptor) -> Bool {
+    let ephemeral = ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] == "1"
+    if cameraDockShareAcknowledged
+      || (!ephemeral && UserDefaults.standard.bool(forKey: Self.cameraDockExplainerSeenKey))
+    {
+      return true
+    }
+    let alert = NSAlert()
+    alert.messageText = "Open Camera Dock on \(display.preference.name)?"
+    alert.informativeText =
+      Self.cameraDockCaptureDisclosure
+      + "\n\nRehearse in Local Preview to keep the prompt in this window. Camera Dock opens paused and doesn’t use the camera or microphone."
+    alert.addButton(withTitle: "Open Camera Dock")
+    alert.addButton(withTitle: "Cancel")
+    return confirmPresentation(alert) == .alertFirstButtonReturn
   }
-
   func showCameraDock() {
-    guard cameraDock == nil else { return }
+    guard cameraDock == nil, canBeginTake() else { return }
     perform {
       let displays = displayProvider()
       guard let display = cameraDockTarget(in: displays) else {
@@ -1700,6 +2228,15 @@ extension OperatorWindowController {
         return
       }
 
+      guard confirmCameraDock(on: display) else { return }
+      guard let current = cameraDockTarget(in: displayProvider()),
+        current.id == display.id, current.preference == display.preference,
+        current.screen === display.screen,
+        current.cameraDockParameters == display.cameraDockParameters
+      else {
+        setPersistentStatus("The display changed. Choose a display and open Camera Dock again.")
+        return
+      }
       try claimAndPrepare()
       state.cameraDockWidth = preferences.width
       state.cameraDockLineCount = preferences.lineCount
@@ -1711,7 +2248,9 @@ extension OperatorWindowController {
       // destination, which Output has not moved to and the operator has not confirmed.
       let previous: CameraDockReturnSurface =
         if let output {
-          .output(String(output.displayID), session.logicalSize, wasRunning: running)
+          .output(
+            String(output.displayID), displays.first { $0.id == output.displayID }?.preference,
+            session.logicalSize, wasRunning: running)
         } else if floating != nil {
           .floating(session.logicalSize, wasRunning: running)
         } else {
@@ -1729,10 +2268,10 @@ extension OperatorWindowController {
       floating = next
       cameraDockReturnSurface = previous
       state.cameraDockReady = true
-      let ephemeral = ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] == "1"
-      state.cameraDockFirstUseCalloutVisible =
-        !cameraDockFirstUseAcknowledgedInProcess
-        && (ephemeral || !UserDefaults.standard.bool(forKey: Self.cameraDockExplainerSeenKey))
+      cameraDockShareAcknowledged = true
+      if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
+        UserDefaults.standard.set(true, forKey: Self.cameraDockExplainerSeenKey)
+      }
       session.logicalSize = next.viewportSize
       next.reflection.viewport.driver = DisplayLinkDriver(
         viewport: next.reflection.viewport, session: session)
@@ -1750,7 +2289,6 @@ extension OperatorWindowController {
         self.refreshCameraDockPreferencesForTarget()
         self.session.logicalSize = restoredSize
         self.state.cameraDockReady = false
-        self.state.cameraDockFirstUseCalloutVisible = false
         self.render()
         self.refresh()
       }
@@ -1764,11 +2302,13 @@ extension OperatorWindowController {
   @objc func cameraDockAction() { showCameraDock() }
 
   func showFloating() {
+    guard let screen = window?.screen ?? NSScreen.main, canBeginTake() else { return }
+    if floating != nil, cameraDock == nil { return }
     perform {
       try claimAndPrepare()
+      let next = FloatingPrompterWindowController(screen: screen, controller: self)
       cameraDockReturnSurface = nil
       state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
       let running = !session.voiceSessionActive && (session.state == .running || pendingResume)
       try session.pause()
       preservePreparationAnchor()
@@ -1783,8 +2323,6 @@ extension OperatorWindowController {
       floating = nil
       // The Dock kept the inspector on its own display; the picker may now name another.
       if dockWasLive { refreshCameraDockPreferencesForTarget() }
-      guard let screen = window?.screen ?? NSScreen.main else { return }
-      let next = FloatingPrompterWindowController(screen: screen, controller: self)
       floating = next
       session.logicalSize = next.window?.contentView?.bounds.size ?? CGSize(width: 800, height: 400)
       next.reflection.viewport.driver = DisplayLinkDriver(
@@ -1807,6 +2345,7 @@ extension OperatorWindowController {
     if pendingAnchor == nil { pendingAnchor = authoritative.captureAnchor() }
   }
   func cancelPendingNavigation() {
+    previewStartOffset = nil
     pendingAnchor = nil
   }
   func scrub(delta: Double, momentum: Bool) {
@@ -1852,7 +2391,7 @@ extension OperatorWindowController {
     }
   }
   func updateFloatingOptions() {
-    floating?.root?.grip.alphaValue = session.state == .running ? 0 : 1
+    floating?.root?.updateFloatingGrip()
     if cameraDock == nil {
       floating?.window?.backgroundColor = NSColor.black.withAlphaComponent(
         state.clickThrough && session.state == .running ? 0 : 0.02)
@@ -1864,32 +2403,47 @@ extension OperatorWindowController {
       cameraDock != nil
       ? [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
       : state.overFullScreen ? [.canJoinAllSpaces, .fullScreenAuxiliary] : []
-    var inks = [state.style.foregroundRGBA]
-    if state.style.mode == .preserveSource {
-      inks = []
-      let source = session.snapshot?.attributed ?? script.source
-      source.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: source.length)) {
-        value, _, _ in
-        let color = (value as? NSColor ?? .black).usingColorSpace(.sRGB)
-        if let color {
-          inks.append([
-            color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent,
-          ])
-        }
-      }
+    updatePromptContrast()
+  }
+
+  func toggleHighContrast() {
+    state.highContrastText.toggle()
+    updatePromptContrast()
+    restoreChrome()
+    OperatorAnnouncement.post(
+      state.highContrastText ? "High-contrast text on" : "Prompt colors restored", in: window)
+  }
+
+  private func updatePromptContrast() {
+    let enabled = state.highContrastText
+    var ratio = preview.reflection.viewport.updateContrast(highContrast: enabled, backing: .opaque)
+    if let output {
+      ratio = min(
+        ratio, output.reflection.viewport.updateContrast(highContrast: enabled, backing: .opaque))
     }
-    let ratio =
-      inks.map {
-        Contrast.worst(
-          text: $0, background: state.style.backgroundRGBA,
-          windowAlpha: cameraDock == nil ? state.floatingOpacity : 1,
-          panelAlpha: state.style.textPanelOpacity)
-      }.min() ?? 1
-    state.contrastWarning =
-      ratio < 4.5
-      ? String(
-        format: "Low contrast (%.1f:1 over some backgrounds). Increase opacity or change colors.",
-        ratio) : ""
+    if let floating {
+      let backing: PrompterViewport.Backing =
+        cameraDock == nil
+        ? .floating(alpha: state.floatingOpacity) : .dock
+      ratio = min(
+        ratio, floating.reflection.viewport.updateContrast(highContrast: enabled, backing: backing))
+    }
+    let warning: String
+    if ratio < 4.5 && !state.empty {
+      let low = String(format: "Low contrast (%.1f:1).", ratio)
+      if enabled && floating != nil {
+        warning =
+          low
+          + (cameraDock == nil
+            ? " Increase window or text background opacity."
+            : " Increase text background opacity.")
+      } else {
+        warning = low + (enabled ? " Adjust the background." : "")
+      }
+    } else {
+      warning = ""
+    }
+    if state.contrastWarning != warning { state.contrastWarning = warning }
   }
 
   func cameraDockResized(to size: CGSize) {
@@ -2061,42 +2615,53 @@ extension OperatorWindowController {
     refreshCameraDockPreferencesForTarget()
     session.logicalSize = restoredSize
     state.cameraDockReady = false
-    state.cameraDockFirstUseCalloutVisible = false
     refresh()
     setPersistentStatus(message)
   }
   func updateReadout() {
-    func stamp(_ seconds: Double) -> String {
-      let value = max(0, Int(seconds))
-      return String(format: "%02d:%02d", value / 60, value % 60)
+    let measuring = state.measuringPreview || session.measuring
+    var next = TakeReadout.Values()
+    next.elapsed = TakeReadout.seconds(session.elapsedSeconds)
+    if !measuring && !state.empty {
+      next.remaining = session.remainingSeconds.map { TakeReadout.seconds(ceil($0 - 0.000_001)) }
     }
-    readout.elapsed = stamp(session.elapsedSeconds)
-    readout.remaining = session.remainingSeconds.map { stamp($0) } ?? "—"
-    // One pill vocabulary across the take bar and the Controls panel (Quiet Studio ⑩).
-    readout.status =
-      session.measuring
-      ? "Measuring…"
-      : session.state == .countingDown
-        ? "Starting · \(session.countdownDigit ?? 0)"
-        : session.state == .running
-          ? "Playing"
-          : session.state == .idle
-            ? (script.source.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              ? "Empty" : "Ready")
-            : session.message.hasPrefix("End of script") ? "End of script" : "Paused"
-    let lpm = session.state == .idle ? state.speed : session.effectiveLPM
-    readout.pace =
-      String(format: "%.0f lpm", lpm)
-      + (abs(lpm - session.preferredLPM) > 0.05 && session.state != .idle ? " (limited)" : "")
-    readout.wpm =
-      session.lines > 0 && session.state != .idle
-      ? String(format: "≈ %.0f wpm", lpm * Double(session.words) / Double(session.lines))
-      : "≈ — wpm"
-    if let end = session.timeline.upperBound, end > 0 {
-      readout.progress = min(1, max(0, session.timeline.anchorPosition / end))
+    next.playing = session.state == .running
+    next.active = session.state != .idle
+    if measuring {
+      next.status = "Measuring…"
     } else {
-      readout.progress = 0
+      switch session.state {
+      case .countingDown: next.status = "Starting · \(session.countdownDigit ?? 0)"
+      case .running: next.status = "Playing"
+      case .idle: next.status = state.empty ? "Empty" : "Ready"
+      case .paused:
+        switch session.transportAction {
+        case .restart: next.status = "End of script"
+        case .playForward: next.status = "Start of script"
+        default: next.status = "Paused"
+        }
+      }
     }
+    if session.timeline.direction == .reverse {
+      next.status += " · Reverse"
+    } else if session.timedDuration != nil {
+      next.status += " · Timed"
+    }
+    let pace = state.empty || measuring ? state.speed : session.effectiveLPM
+    next.effectivePace = pace
+    next.paceLimited =
+      !session.voiceSessionActive && !state.empty && !measuring
+      && abs(pace - session.preferredLPM) > 0.05
+    if session.lines > 0 && !session.voiceSessionActive && !measuring {
+      next.estimatedWPM = pace * Double(session.words) / Double(session.lines)
+    }
+    if !measuring, let end = session.timeline.upperBound, end > 0 {
+      perform {
+        let position = try session.position(at: session.effectiveTime)
+        next.progress = min(1, max(0, position / end))
+      }
+    }
+    readout.update(next)
   }
   func updateProgressTimer() {
     let active = session.state == .running || session.state == .countingDown
@@ -2115,9 +2680,6 @@ extension OperatorWindowController {
   func progressTick() {
     updateReadout()
     updateEditorParagraph()
-    if let end = session.timeline.upperBound, end > 0 {
-      perform { readout.progress = try session.position(at: session.effectiveTime) / end }
-    }
     let point = NSEvent.mouseLocation
     let overApp = [window, output?.window, floating?.window, panel?.window].compactMap { $0 }
       .contains { $0.isVisible && $0.frame.contains(point) }
@@ -2126,36 +2688,47 @@ extension OperatorWindowController {
       restoreChrome()
     }
     lastPointer = point
-    if state.hideControls, session.state == .running, session.clock() - lastPointerTime >= 2 {
-      let alpha = 0.08
-      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        transportChrome.alphaValue = alpha
-        panel?.window?.alphaValue = alpha
-      } else {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.2
-          transportChrome.animator().alphaValue = alpha
-          panel?.window?.animator().alphaValue = alpha
-        }
-      }
-      window?.toolbar?.isVisible = false
-      for item in window?.toolbar?.items ?? [] { item.view?.alphaValue = alpha }
+    if mustShowControls || session.clock() - lastPointerTime < 2 {
+      restoreChrome()
+    } else {
+      setSecondaryControlsHidden(true)
     }
   }
-  func restoreChrome() {
-    window?.toolbar?.isVisible = true
-    transportChrome.alphaValue = 1
-    panel?.window?.alphaValue = 1
-    for item in window?.toolbar?.items ?? [] { item.view?.alphaValue = 1 }
+
+  private var mustShowControls: Bool {
+    !state.hideControls || session.state != .running || state.pending || state.hasNotice
+      || state.voiceState.microphoneLabel != nil || state.calibrating
+      || !state.contrastWarning.isEmpty || state.timingError != nil
+      || (window?.isKeyWindow == true && window?.firstResponder !== preview
+        && window?.firstResponder !== window)
   }
+
+  func recordInteraction() {
+    lastPointerTime = session.clock()
+    restoreChrome()
+  }
+
+  private func setSecondaryControlsHidden(_ hidden: Bool) {
+    guard state.secondaryControlsHidden != hidden else { return }
+    state.secondaryControlsHidden = hidden
+    // Keep Pause, Present, the explicit Controls panel and every notice usable. Changing
+    // toolbar visibility changes the content geometry and can move the prompt on screen.
+    let transport = window?.toolbar?.items.first { $0.itemIdentifier.rawValue == "transport" }
+    for case let button as ActionButton in (transport?.view as? NSStackView)?.arrangedSubviews ?? []
+    where button.playbackCommand != .toggle {
+      button.alphaValue = hidden ? 0 : 1
+    }
+  }
+  func restoreChrome() { setSecondaryControlsHidden(false) }
   @objc func editorUndoChanged(_ notification: Notification) {
     script.updateChangeCount(
       notification.name == .NSUndoManagerDidUndoChange ? .changeUndone : .changeRedone)
     guard !replacingEditor else { return }
-    if session.state == .idle, editor.string != script.source.string {
+    if session.state == .idle, !editor.attributedString().isEqual(to: script.source) {
       replacingEditor = true
       script.replaceSource(editor.attributedString(), registerUndo: false)
       replacingEditor = false
+      scheduleEditorPreview()
     }
     let speed = script.model.preferredSpeedLinesPerMinute
     if speed != state.speed {
@@ -2176,61 +2749,145 @@ extension OperatorWindowController {
     else { return }
     script.updateChangeCount(.changeDone)
   }
-  @objc func toggleInspector() {
-    guard let item = inspectorItem, let window else { return }
-    if item.isCollapsed, window.frame.width < 1002, let screen = window.screen {
-      if screen.visibleFrame.width < 1002, let content = window.contentView {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentSize = CGSize(width: 300, height: min(640, screen.visibleFrame.height - 60))
-        popover.contentViewController = NSHostingController(
-          rootView: OperatorControls(state: state, controller: self))
-        inspectorPopover = popover
-        popover.show(
-          relativeTo: CGRect(
-            x: content.bounds.maxX - 32, y: content.bounds.maxY - 32, width: 24, height: 24),
-          of: content, preferredEdge: .minX)
-        return
-      }
-      var frame = window.frame
-      frame.size.width = min(1002, screen.visibleFrame.width)
-      window.setFrame(FrameClamp.clamp(frame, to: screen.visibleFrame), display: true)
-    }
-    inspectorWidthConstraint?.isActive = item.isCollapsed
-    item.isCollapsed.toggle()
-    userCollapsedInspector = item.isCollapsed
-    balancePanes()
-    if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
-      UserDefaults.standard.set(item.isCollapsed, forKey: "inspectorCollapsed")
-    }
+  var isInspectorVisible: Bool {
+    inspectorItem?.isCollapsed == false || inspectorPopover?.isShown == true
   }
-  func balancePanes() {
-    guard let window else { return }
-    let width = window.contentLayoutRect.width
-    if width < 1002, inspectorItem?.isCollapsed == false {
-      inspectorWidthConstraint?.isActive = false
-      inspectorItem?.isCollapsed = true
+  @objc func toggleFocusMode() {
+    guard !controlsClosing, isFocusMode || !state.empty else { return }
+    inspectorPopover?.close()
+    tourStorage?.end()
+    isFocusMode.toggle()
+    focusStopButton.isHidden = !isFocusMode || !state.active
+    focusButton.title = isFocusMode ? "Exit Focus Mode" : "Focus Mode"
+    focusButton.toolTip =
+      isFocusMode
+      ? "Bring the script and inspector back. Escape also exits when no output is live."
+      : "Enlarge the preview by hiding the script and inspector."
+    balancePanes()
+    focusPreview()
+  }
+
+  @objc func toggleInspector() {
+    guard let window, let content = window.contentView else { return }
+    if let inspectorPopover, inspectorPopover.isShown {
+      inspectorPopover.close()
+      return
     }
-    inspectorWidthConstraint?.isActive = inspectorItem?.isCollapsed == false
-    let inspectorWidth = inspectorItem?.isCollapsed == true ? 0.0 : (width >= 1100 ? 280.0 : 260.0)
-    editorWidthConstraint?.constant = min(420, max(320, width - inspectorWidth - 422))
-    inspectorWidthConstraint?.constant = inspectorWidth > 0 ? inspectorWidth : 280
+    if !canFitInspector {
+      let anchor = window.toolbar?.items.first { $0.itemIdentifier.rawValue == "inspector" }?.view
+      let popover = NSPopover()
+      popover.behavior = .transient
+      let available = window.screen?.visibleFrame.height ?? 700
+      popover.contentSize = CGSize(width: 310, height: min(640, available - 90))
+      popover.contentViewController = NSHostingController(
+        rootView: OperatorControls(state: state, controller: self))
+      inspectorPopover = popover
+      if let anchor, anchor.window === window {
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+      } else {
+        let rect = CGRect(
+          x: content.bounds.maxX - 32, y: content.bounds.midY, width: 24, height: 24)
+        popover.show(relativeTo: rect, of: content, preferredEdge: .minX)
+      }
+      return
+    }
+    userCollapsedInspector = inspectorItem?.isCollapsed == false
+    OperatorPreferences.store(userCollapsedInspector, key: "inspectorCollapsed")
+    balancePanes()
+  }
+
+  func balancePanes() {
+    guard !controlsClosing, !balancing, let window, let inspectorItem,
+      let editorItem = splitController.splitViewItems.first
+    else { return }
+    balancing = true
+    defer { balancing = false }
+    let width = window.contentLayoutRect.width
+    let showInspector = canFitInspector && !userCollapsedInspector
+    if canFitInspector, inspectorPopover?.isShown == true { inspectorPopover?.close() }
+    if !showInspector { inspectorWidthConstraint?.isActive = false }
+    if isFocusMode { editorWidthConstraint?.isActive = false }
+    if editorItem.isCollapsed != isFocusMode { editorItem.isCollapsed = isFocusMode }
+    if inspectorItem.isCollapsed == showInspector { inspectorItem.isCollapsed = !showInspector }
+    let editorWidth =
+      width < Self.inspectorMinimumWidth
+      ? (width * 0.34).rounded() : (showInspector ? width - 830 : 420)
+    editorWidthConstraint?.constant = min(420, max(320, editorWidth))
+    editorWidthConstraint?.isActive = !isFocusMode
+    inspectorWidthConstraint?.isActive = showInspector
     window.contentView?.layoutSubtreeIfNeeded()
   }
 
+  func trySample() {
+    guard script.source.length == 0, session.state == .idle else { return }
+    editor.insertText(
+      ScriptDocument.plainText(ScriptDocument.sampleText),
+      replacementRange: NSRange(location: 0, length: 0))
+    editor.setSelectedRange(NSRange(location: 0, length: 0))
+    editor.scrollToBeginningOfDocument(nil)
+    window?.makeFirstResponder(editor)
+  }
+  @objc func findInScript(_ sender: NSMenuItem) {
+    if isFocusMode { toggleFocusMode() }
+    window?.makeFirstResponder(editor)
+    editor.performTextFinderAction(sender)
+  }
+  @objc func startHere() {
+    guard session.state == .idle, canBeginTake() else { return }
+    if sample?.revision != script.revision { render() }
+    let string = script.source.string
+    let caret = min(editor.selectedRange().location, max(0, script.source.length - 1))
+    rehearsalMark = GraphemeBoundary.alignDown(caret, in: string)
+    state.hasRehearsalMark = true
+    returnToMark()
+  }
+  @objc func returnToMark() {
+    guard let rehearsalMark, let id = session.snapshot?.id ?? sample?.id else { return }
+    if state.measuringPreview {
+      previewStartOffset = rehearsalMark
+    } else if session.measuring {
+      pendingAnchor = ReadingAnchor(snapshotID: id, utf16Offset: rehearsalMark)
+    } else if let position = authoritative.restore(
+      ReadingAnchor(snapshotID: id, utf16Offset: rehearsalMark))
+    {
+      if session.state != .idle { takeManualControl("Return to rehearsal mark") }
+      seek(position)
+      updateEditorParagraph()
+    }
+    focusPreview()
+  }
+  private func clearRehearsalMark() {
+    rehearsalMark = nil
+    previewStartOffset = nil
+    state.hasRehearsalMark = false
+  }
+  @objc private func editorDidScroll() {
+    if state.active { state.browsingScript = true }
+  }
+  @objc func returnToCurrentLine() {
+    guard state.active, !session.pendingRevision else { return }
+    if isFocusMode { toggleFocusMode() }
+    state.browsingScript = false
+    if let offset = authoritative.captureAnchor()?.utf16Offset {
+      editor.scrollRangeToVisible(
+        NSRange(location: min(offset, editor.string.utf16.count), length: 0))
+    }
+  }
+
   func updateEditorParagraph() {
-    let offset = session.state == .idle ? nil : authoritative.captureAnchor()?.utf16Offset
+    let offset =
+      session.state == .idle || session.pendingRevision
+      ? nil : authoritative.captureAnchor()?.utf16Offset
     if editor.currentTakeOffset != offset {
       editor.currentTakeOffset = offset
+      if let offset, !state.browsingScript {
+        editor.scrollRangeToVisible(
+          NSRange(location: min(offset, editor.string.utf16.count), length: 0))
+      }
       editor.needsDisplay = true
     }
   }
   func windowDidResize(_ notification: Notification) {
-    if let window, window.contentLayoutRect.width >= 1002, !userCollapsedInspector,
-      inspectorItem?.isCollapsed == true
-    {
-      inspectorItem?.isCollapsed = false
-    }
     balancePanes()
   }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -2264,14 +2921,8 @@ extension OperatorWindowController {
       item.label = "Playback"
       let row = NSStackView()
       row.spacing = 6
-      for (symbol, label, command) in [
-        ("backward.end.fill", "Restart · Home", PlaybackCommand.restart),
-        ("chevron.up", "Previous paragraph · Page Up", .previousParagraph),
-        ("play.fill", "Play or pause · Space", .toggle),
-        ("chevron.down", "Next paragraph · Page Down", .nextParagraph),
-        ("arrow.up.arrow.down", "Reverse direction · R", .reverse),
-      ] {
-        let button = ActionButton(symbol: symbol, label: label) { [weak self] in
+      for command in PlaybackCommand.transportButtons {
+        let button = ActionButton(symbol: command.symbol, label: command.title) { [weak self] in
           self?.execute(command)
         }
         button.playbackCommand = command
@@ -2316,44 +2967,72 @@ extension OperatorWindowController {
   }
   func presentationMenu() -> NSMenu {
     let menu = NSMenu(title: "Present")
-    for display in DisplayDescriptor.all() {
+    Self.populatePresentationMenu(menu, for: self)
+    return menu
+  }
+
+  /// The menu bar resolves the current script at invocation. Each toolbar belongs
+  /// to its own script, even if another document currently has keyboard focus.
+  static func populatePresentationMenu(
+    _ menu: NSMenu, for controller: OperatorWindowController?, delegate: AppDelegate? = nil
+  ) {
+    // Menu-bar equivalents also run while menus are closed. AppKit validates them
+    // against the current owner on each update. A toolbar already knows its owner.
+    menu.autoenablesItems = delegate != nil
+    menu.removeAllItems()
+    let displays = controller?.displayProvider() ?? []
+    let canStart =
+      controller?.session.snapshot != nil || controller?.script.hasReadableSource == true
+    let target: AnyObject? = delegate ?? (controller as AnyObject?)
+    let onDisplay = NSMenuItem(title: "On Display", action: nil, keyEquivalent: "")
+    let displayMenu = NSMenu(title: "On Display")
+    displayMenu.autoenablesItems = false
+    for display in displays {
       let item = NSMenuItem(
-        title: "Present on \(display.preference.name)", action: #selector(presentOnDisplay(_:)),
-        keyEquivalent: "")
-      item.target = self
+        title: controller?.displayName(display.selectionKey) ?? display.preference.name,
+        action: #selector(presentOnDisplay(_:)), keyEquivalent: "")
       item.representedObject = display.selectionKey
+      item.target = target
+      item.state = controller?.output?.displayID == display.id ? .on : .off
+      item.isEnabled = item.state != .on && (canStart || controller?.state.calibrating == true)
+      displayMenu.addItem(item)
+    }
+    onDisplay.submenu = displayMenu
+    onDisplay.isEnabled = !displays.isEmpty && (canStart || controller?.state.calibrating == true)
+    menu.addItem(onDisplay)
+    let floating = NSMenuItem(
+      title: "Floating Window", action: #selector(floatingAction), keyEquivalent: "")
+    floating.target = target
+    floating.state = controller?.selectedPresentationSurface == "floating" ? .on : .off
+    floating.isEnabled = canStart && floating.state != .on
+    menu.addItem(floating)
+    let dock = NSMenuItem(
+      title: "Camera Dock", action: #selector(cameraDockAction), keyEquivalent: "")
+    dock.target = target
+    dock.state = controller?.cameraDock == nil ? .off : .on
+    dock.isEnabled = canStart && dock.state != .on && !displays.isEmpty
+    if delegate != nil {
+      CommandRouter.applyShortcut(
+        CommandRouter.map.shortcuts(for: .cameraDock).first { $0.command }, to: dock)
+    }
+    menu.addItem(dock)
+    menu.addItem(.separator())
+    if let title = controller?.returnFromDockTitle {
+      let item = NSMenuItem(
+        title: title, action: #selector(returnFromCameraDock), keyEquivalent: "")
+      item.target = target
       menu.addItem(item)
     }
-    let floating = NSMenuItem(
-      title: "Floating Prompter", action: #selector(floatingAction), keyEquivalent: "")
-    floating.target = self
-    menu.addItem(floating)
-    let cameraDock = NSMenuItem(
-      title: cameraDockMenuTitle, action: #selector(cameraDockAction), keyEquivalent: "")
-    cameraDock.target = self
-    menu.addItem(cameraDock)
     let stop = NSMenuItem(
-      title: "Stop Presenting (Esc)", action: #selector(stopPresenting), keyEquivalent: "")
-    stop.target = self
+      title: "Stop Presenting", action: #selector(stopPresenting), keyEquivalent: "")
+    stop.target = target
+    stop.isEnabled = controller?.output != nil || controller?.floating != nil
+    stop.toolTip = "Return to a paused Local Preview (Escape)"
     menu.addItem(stop)
-    return menu
   }
   @objc func presentOnDisplay(_ sender: NSMenuItem) {
     guard let key = sender.representedObject as? String else { return }
-    presentOnDisplay(key)
-  }
-  /// "Present on …" from the View menu: the picker follows the chosen display, then
-  /// Output opens there.
-  func presentOnDisplay(
-    _ key: String, confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
-  ) {
-    if output != nil {
-      output?.onClose = nil
-      output?.close()
-      output = nil
-    }
-    selectDisplay(key)
-    showOutput(confirm: confirm)
+    presentOnDisplay(key, confirm: confirmPresentation)
   }
   @objc func floatingAction() { showFloating() }
   @objc func stopPresenting() { hideOutput() }

@@ -1,10 +1,14 @@
 import AppKit
+import CueFlowCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
   NSMenuItemValidation
 {
   var documents: CueFlowDocumentController?
+  private var hasCloudCommands = false
+  private weak var presentationMenu: NSMenu?
+  private(set) var settings: SettingsWindowController?
   func applicationWillFinishLaunching(_ notification: Notification) {
     #if DEBUG
       // Set diagnostic appearance before AppKit can create an untitled document.
@@ -47,7 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     #endif
   }
   func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { true }
-  func buildMenu() {
+  func buildMenu(containerIdentifier: String = AppDelegate.iCloudContainerIdentifier()) {
+    CommandRouter.load()
+    hasCloudCommands = Self.showsICloudMenus(containerIdentifier)
     let main = NSMenu()
     func menu(_ title: String) -> NSMenu {
       let item = NSMenuItem()
@@ -59,36 +65,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     func add(
       _ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "",
-      modifiers: NSEvent.ModifierFlags = .command
+      modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil
     ) {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
       item.keyEquivalentModifierMask = modifiers
+      item.target = target
       menu.addItem(item)
     }
     let app = menu("CueGlass")
     add(app, "About CueGlass", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
     app.addItem(.separator())
+    add(app, "Settings…", #selector(showSettings), ",", target: self)
+    app.addItem(.separator())
     add(app, "Hide CueGlass", #selector(NSApplication.hide(_:)), "h")
+    add(
+      app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h",
+      modifiers: [.command, .option])
+    add(app, "Show All", #selector(NSApplication.unhideAllApplications(_:)))
+    app.addItem(.separator())
     add(app, "Quit CueGlass", #selector(NSApplication.terminate(_:)), "q")
     let file = menu("File")
     add(file, "New", #selector(NSDocumentController.newDocument(_:)), "n")
     add(file, "Open…", #selector(NSDocumentController.openDocument(_:)), "o")
-    let recentsItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
-    let recents = NSMenu(title: "Open Recent")
-    recents.identifier = NSUserInterfaceItemIdentifier("CueGlassRecents")
-    recents.delegate = self
-    recentsItem.submenu = recents
-    file.addItem(recentsItem)
-    add(recents, "Clear Menu", #selector(NSDocumentController.clearRecentDocuments(_:)))
+    // NSDocumentController inserts and manages Open Recent beside the standard Open command.
+    file.addItem(.separator())
     add(file, "Close", #selector(NSWindow.performClose(_:)), "w")
-    add(file, "Save…", #selector(NSDocument.save(_:)), "s")
+    add(file, "Save", #selector(NSDocument.save(_:)), "s")
     add(
       file, "Save a Copy…", #selector(NSDocument.saveTo(_:)), "s", modifiers: [.command, .option])
     add(file, "Move To…", #selector(NSDocument.move(_:)))
     add(file, "Browse Versions…", #selector(NSDocument.browseVersions(_:)))
-    add(file, "Save to iCloud…", #selector(saveCloudAction))
-    add(file, "Request iCloud Download", #selector(downloadAction))
-    add(file, "Refresh iCloud Status", #selector(refreshCloudAction))
+    if hasCloudCommands {
+      file.addItem(.separator())
+      add(file, "Save to iCloud…", #selector(saveCloudAction), target: self)
+      add(file, "Request iCloud Download", #selector(downloadAction), target: self)
+      add(file, "Refresh iCloud Status", #selector(refreshCloudAction), target: self)
+    }
     let edit = menu("Edit")
     add(edit, "Undo", Selector(("undo:")), "z")
     add(edit, "Redo", Selector(("redo:")), "z", modifiers: [.command, .shift])
@@ -97,6 +109,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     add(edit, "Copy", #selector(NSText.copy(_:)), "c")
     add(edit, "Paste", #selector(NSText.paste(_:)), "v")
     add(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
+    edit.addItem(.separator())
+    for (title, key, action, modifiers) in [
+      ("Find…", "f", NSTextFinder.Action.showFindInterface, NSEvent.ModifierFlags.command),
+      ("Find Next", "g", .nextMatch, .command),
+      ("Find Previous", "g", .previousMatch, [.command, .shift]),
+    ] {
+      add(edit, title, #selector(findInScript(_:)), key, modifiers: modifiers, target: self)
+      edit.items.last?.tag = Int(action.rawValue)
+    }
     let format = menu("Format")
     add(format, "Bold", #selector(NSFontManager.addFontTrait(_:)), "b")
     format.items.last?.tag = Int(NSFontTraitMask.boldFontMask.rawValue)
@@ -105,33 +126,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     add(format, "Show Fonts", #selector(NSFontManager.orderFrontFontPanel(_:)), "t")
     for item in format.items { item.target = NSFontManager.shared }
     let playback = menu("Playback")
-    add(playback, "Play / Pause", #selector(toggle), "p", modifiers: [.command, .option])
-    add(
-      playback, "Faster", #selector(faster), String(UnicodeScalar(NSUpArrowFunctionKey)!),
-      modifiers: [.command, .option])
-    add(
-      playback, "Slower", #selector(slower), String(UnicodeScalar(NSDownArrowFunctionKey)!),
-      modifiers: [.command, .option])
-    add(playback, "Present", #selector(output), "o", modifiers: [.command, .option])
-    add(playback, "Restart", #selector(restart), "r", modifiers: [.command, .option])
-    add(playback, "Previous Paragraph", #selector(previousParagraph))
-    add(playback, "Next Paragraph", #selector(nextParagraph))
-    add(playback, "Reverse Direction", #selector(reverse))
-    add(playback, "Stop Take", #selector(stopTakeAction))
+    func transport(_ command: PlaybackCommand, _ selector: Selector) {
+      add(playback, command.title, selector, target: self)
+      if let item = playback.items.last {
+        CommandRouter.applyShortcut(command.menuShortcut, to: item)
+      }
+    }
+    transport(.toggle, #selector(toggle))
+    add(playback, "Stop Take", #selector(stopTakeAction), target: self)
+    transport(.restart, #selector(restart))
+    transport(.reverse, #selector(reverse))
+    playback.addItem(.separator())
+    transport(.faster, #selector(faster))
+    transport(.slower, #selector(slower))
+    transport(.jumpFaster, #selector(jumpFaster))
+    transport(.jumpSlower, #selector(jumpSlower))
+    playback.addItem(.separator())
+    transport(.previousParagraph, #selector(previousParagraph))
+    transport(.nextParagraph, #selector(nextParagraph))
+    add(playback, "Start Here", #selector(startHere), target: self)
+    add(playback, "Return to Rehearsal Mark", #selector(returnToMark), target: self)
+    add(playback, "Return to Current Line", #selector(returnToCurrentLine), target: self)
+    playback.addItem(.separator())
+    add(playback, "Record Shortcut…", #selector(recordShortcutAction), target: self)
+    let present = menu("Present")
+    present.identifier = .init("CueGlassPresent")
+    present.delegate = self
+    presentationMenu = present
+    menuNeedsUpdate(present)
+    for name in [NSWindow.didBecomeKeyNotification, CommandRouter.didChange] {
+      NotificationCenter.default.removeObserver(self, name: name, object: nil)
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(updatePresentationMenu),
+        name: name, object: nil)
+    }
     let view = menu("View")
-    add(
-      view, "Controls", #selector(controlsAction), "k",
-      modifiers: [.command, .option])
-    add(
-      view, "Floating Prompter", #selector(floatingAction), "f",
-      modifiers: [.command, .option])
-    add(
-      view, "Camera Dock", #selector(cameraDockAction), "d",
-      modifiers: [.command, .option])
-    view.items.last?.target = self
+    add(view, "Enter Focus Mode", #selector(toggleFocusMode), target: self)
+    view.addItem(.separator())
+    add(view, "Focus Preview", #selector(focusPreview), target: self)
+    add(view, "Focus Playback Controls", #selector(focusPlaybackControls), target: self)
     add(
       view, "Show Inspector", #selector(toggleInspector), "i",
-      modifiers: [.command, .control])
+      modifiers: [.command, .control], target: self)
+    add(
+      view, "Show Controls", #selector(controlsAction), "k",
+      modifiers: [.command, .option], target: self)
     let window = menu("Window")
     add(window, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
     add(window, "Zoom", #selector(NSWindow.performZoom(_:)))
@@ -156,65 +195,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     controller?.canPresentTour == true
   }
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-    if menuItem.action == #selector(saveCloudAction)
-      || menuItem.action == #selector(downloadAction)
-      || menuItem.action == #selector(refreshCloudAction)
-    {
-      let shown = Self.showsICloudMenus(Self.iCloudContainerIdentifier())
-      menuItem.isHidden = !shown
-      return shown
+    let controller = current
+    let active = controller?.session.snapshot != nil
+    let readable = active || controller?.script.hasReadableSource == true
+    switch menuItem.action {
+    case #selector(showSettings): return settings?.window?.attachedSheet == nil
+    case #selector(saveCloudAction), #selector(downloadAction), #selector(refreshCloudAction):
+      return hasCloudCommands && controller != nil
+    case #selector(welcomeTourAction): return Self.welcomeTourEnabled(controller)
+    case #selector(toggleFocusMode):
+      let inFocus = controller?.isFocusMode == true
+      menuItem.title = inFocus ? "Exit Focus Mode" : "Enter Focus Mode"
+      return inFocus || readable
+    case #selector(toggleInspector):
+      menuItem.title = controller?.isInspectorVisible == true ? "Hide Inspector" : "Show Inspector"
+      return controller != nil
+    case #selector(controlsAction):
+      menuItem.title =
+        controller?.panel?.window?.isVisible == true ? "Hide Controls" : "Show Controls"
+      return controller != nil
+    case #selector(toggle):
+      menuItem.title = controller?.state.action.rawValue ?? "Play"
+      return readable
+    case #selector(stopTakeAction): return active
+    case #selector(startHere): return !active && readable
+    case #selector(returnToMark): return controller?.state.hasRehearsalMark == true
+    case #selector(returnToCurrentLine): return active && controller?.state.pending == false
+    case #selector(previousParagraph), #selector(nextParagraph):
+      return controller?.state.measuringPreview == false
+        && controller?.session.paragraphPositions.isEmpty == false
+    case #selector(reverse), #selector(restart): return readable
+    case #selector(cameraDockAction):
+      menuItem.state = controller?.cameraDock == nil ? .off : .on
+      return readable && menuItem.state == .off && controller?.state.displays.isEmpty == false
+    case #selector(floatingAction):
+      menuItem.state = controller?.selectedPresentationSurface == "floating" ? .on : .off
+      return readable && menuItem.state == .off
+    case #selector(stopPresenting): return controller?.output != nil || controller?.floating != nil
+    case #selector(returnFromCameraDock): return controller?.cameraDock != nil
+    default: return controller != nil
     }
-    if menuItem.action == #selector(welcomeTourAction) {
-      return Self.welcomeTourEnabled(current)
+  }
+  @objc private func updatePresentationMenu(_ notification: Notification) {
+    guard let presentationMenu else { return }
+    // The key notification can precede NSApp.keyWindow reflecting the new owner.
+    if let window = notification.object as? NSWindow {
+      OperatorWindowController.populatePresentationMenu(
+        presentationMenu,
+        for: owner(of: window), delegate: self)
+    } else {
+      menuNeedsUpdate(presentationMenu)
     }
-    guard menuItem.action == #selector(cameraDockAction) else { return true }
-    return current != nil
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
-    guard menu.identifier?.rawValue == "CueGlassRecents" else { return }
-    menu.removeAllItems()
-    for url in NSDocumentController.shared.recentDocumentURLs {
-      let item = NSMenuItem(
-        title: url.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = url
-      menu.addItem(item)
-    }
-    menu.addItem(.separator())
-    let clear = NSMenuItem(
-      title: "Clear Menu", action: #selector(NSDocumentController.clearRecentDocuments(_:)),
-      keyEquivalent: "")
-    clear.target = NSDocumentController.shared
-    menu.addItem(clear)
+    guard menu.identifier?.rawValue == "CueGlassPresent" else { return }
+    OperatorWindowController.populatePresentationMenu(menu, for: current, delegate: self)
   }
-  @objc func openRecent(_ sender: NSMenuItem) {
-    guard let url = sender.representedObject as? URL else { return }
-    NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
-      if let error { NSApp.presentError(error) }
-    }
-  }
-  var current: OperatorWindowController? {
-    NSApp.keyWindow?.windowController as? OperatorWindowController
-      ?? (NSApp.keyWindow as? PresentationPanel)?.operatorController
-      ?? (NSApp.keyWindow as? OutputWindow)?.operatorController
+  private func owner(of key: NSWindow) -> OperatorWindowController? {
+    if let window = key.windowController as? OperatorWindowController { return window }
+    if let panel = key as? PresentationPanel { return panel.operatorController }
+    if let output = key as? OutputWindow { return output.operatorController }
+    if key.sheetParent != nil || key is ShortcutSheet || key === settings?.window { return nil }
+    return NSApp.mainWindow?.windowController as? OperatorWindowController
       ?? PresentationCoordinator.shared.owner
   }
+  var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+  var current: OperatorWindowController? {
+    if let key = keyWindow() { return owner(of: key) }
+    return NSApp.mainWindow?.windowController as? OperatorWindowController
+      ?? PresentationCoordinator.shared.owner
+  }
+  @objc func showSettings() {
+    if settings == nil { settings = SettingsWindowController() }
+    settings?.showWindow(nil)
+    settings?.window?.makeKeyAndOrderFront(nil)
+  }
+  @objc func presentOnDisplay(_ sender: NSMenuItem) { current?.presentOnDisplay(sender) }
+  @objc func stopPresenting() { current?.stopPresenting() }
+  @objc func returnFromCameraDock() { current?.returnFromCameraDock() }
+  @objc func recordShortcutAction() { current?.recordShortcut(.toggle) }
   @objc func saveCloudAction() { current?.saveCloudAction() }
   @objc func downloadAction() { current?.downloadAction() }
   @objc func refreshCloudAction() { current?.refreshCloudAction() }
   @objc func stopTakeAction() { current?.stopTakeAction() }
-  @objc func controlsAction() { current?.controlsAction() }
+  @objc func controlsAction() {
+    if let panel = current?.panel?.window, panel.isVisible {
+      panel.orderOut(nil)
+    } else {
+      current?.controlsAction()
+    }
+  }
   @objc func floatingAction() { current?.floatingAction() }
   @objc func cameraDockAction() { current?.cameraDockAction() }
+  @objc func toggleFocusMode() {
+    guard let owner = current else { return }
+    owner.window?.makeKeyAndOrderFront(nil)
+    owner.toggleFocusMode()
+  }
   @objc func toggleInspector() { current?.toggleInspector() }
-  @objc func toggle() { current?.toggle() }
-  @objc func faster() { current?.adjustSpeed(1) }
-  @objc func slower() { current?.adjustSpeed(-1) }
-  @objc func output() { current?.showOutput() }
+  @objc func findInScript(_ sender: NSMenuItem) {
+    guard let owner = current else { return }
+    owner.window?.deminiaturize(nil)
+    owner.window?.makeKeyAndOrderFront(nil)
+    owner.findInScript(sender)
+  }
+  @objc func startHere() { current?.startHere() }
+  @objc func returnToMark() { current?.returnToMark() }
+  @objc func returnToCurrentLine() { current?.returnToCurrentLine() }
+  @objc func focusPlaybackControls() {
+    guard let controller = current, let button = controller.playToolbarButton else { return }
+    controller.recordInteraction()
+    controller.window?.makeKeyAndOrderFront(nil)
+    controller.window?.makeFirstResponder(button)
+  }
+  @objc func focusPreview() {
+    guard let owner = current else { return }
+    owner.window?.deminiaturize(nil)
+    owner.window?.makeKeyAndOrderFront(nil)
+    owner.focusPreview()
+  }
+  @objc func toggle() { current?.execute(.toggle) }
+  @objc func faster() { current?.execute(.faster) }
+  @objc func slower() { current?.execute(.slower) }
+  @objc func jumpFaster() { current?.execute(.jumpFaster) }
+  @objc func jumpSlower() { current?.execute(.jumpSlower) }
   @objc func previousParagraph() { current?.execute(.previousParagraph) }
   @objc func nextParagraph() { current?.execute(.nextParagraph) }
   @objc func reverse() { current?.execute(.reverse) }
-  @objc func restart() { current?.restart() }
+  @objc func restart() { current?.execute(.restart) }
   @objc func welcomeTourAction() { current?.welcomeTourAction() }
 }
 
@@ -229,6 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         print("VISUAL no document window")
         NSApp.terminate(nil)
         return
+      }
+      if let menu = NSApp.mainMenu?.item(withTitle: "File")?.submenu {
+        menu.update()
+        print("VISUAL File menu \(menu.items.map(\.title))")
       }
       do {
         controller.script.replaceSource(
@@ -260,14 +372,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
               controller.refresh()
             }
             for (width, height) in [(1280.0, 800.0), (1002, 800), (980, 640)] {
-              controller.inspectorItem?.isCollapsed = width < 1002
+              controller.inspectorItem?.isCollapsed =
+                width < OperatorWindowController.inspectorMinimumWidth
               try await Task.sleep(for: .milliseconds(100))
               var frame = window.frame
               frame.size = CGSize(width: width, height: height)
               window.setFrame(frame, display: true)
               controller.windowDidResize(
                 Notification(name: NSWindow.didResizeNotification, object: window))
-              if width >= 1002 { controller.inspectorItem?.isCollapsed = false }
+              if width >= OperatorWindowController.inspectorMinimumWidth {
+                controller.inspectorItem?.isCollapsed = false
+              }
               controller.balancePanes()
               NSApp.activate(ignoringOtherApps: true)
               window.makeKeyAndOrderFront(nil)

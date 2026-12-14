@@ -95,6 +95,7 @@ import Testing
   }
   @Test func immutableTakeAndStall() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     var time = 0.0
     session.clock = { time }
@@ -160,6 +161,7 @@ import Testing
   }
   @Test func displayLinkTeardownAndFocus() throws {
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let session = PlaybackSession()
     session.clock = { 0 }
     try session.toggle(doc)
@@ -188,7 +190,9 @@ import Testing
     let window = try #require(controller.window)
     window.makeKeyAndOrderFront(nil)
     window.contentView?.layoutSubtreeIfNeeded()
-    #expect(controller.preview.reflection.viewport.text.string.contains("Welcome to CueGlass"))
+    #expect(controller.preview.reflection.viewport.text.string.isEmpty)
+    #expect(controller.editor.usesFindBar)
+    #expect(!doc.isDocumentEdited)
     let view = try #require(window.contentView)
     let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -211,7 +215,8 @@ import Testing
         charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!),
         isARepeat: false, keyCode: 124))
     window.sendEvent(right)
-    #expect(controller.editor.string.hasPrefix(" "))
+    #expect(controller.editor.string == " ")
+    controller.editor.insertText("Rehearsal", replacementRange: controller.editor.selectedRange())
     #expect(controller.session.state == .idle)
     controller.session.clock = { 10 }
     controller.state.countdown = 0
@@ -220,7 +225,7 @@ import Testing
     #expect(!controller.editor.isEditable)
     let second = OperatorWindowController(document: ScriptDocument())
     #expect(throws: (any Error).self) { try PresentationCoordinator.shared.claim(second) }
-    #expect(controller.session.state == .paused)
+    #expect(controller.session.state == .running)
     controller.stop()
     #expect(controller.editor.isEditable)
     second.close()
@@ -237,6 +242,7 @@ import Testing
   @Test func outputLossRetainsLastPresentedPosition() throws {
     let display = try #require(DisplayDescriptor.all().first)
     let doc = ScriptDocument()
+    doc.source = ScriptDocument.plainText("A short rehearsal.\nThis is the second line.")
     let controller = OperatorWindowController(document: doc)
     controller.session.clock = { 0 }
     try controller.session.prepare(doc)
@@ -419,5 +425,115 @@ extension IntegrationTests {
     undo.undo()
     #expect(doc.notice == "Undo sentinel")
     #expect(!undo.canUndo)
+  }
+}
+
+extension IntegrationTests {
+  @Test func importsHaveDistinctDraftNamesUntilFirstSave() throws {
+    let original = Data("Opening words".utf8)
+    let input = try fixture("Opening remarks.TXT", original)
+    defer { cleanup(input) }
+    let controller = CueFlowDocumentController()
+    var imports: [ScriptDocument] = []
+    defer {
+      for doc in imports {
+        doc.updateChangeCount(.changeCleared)
+        doc.close()
+      }
+    }
+    for _ in 1...2 {
+      let doc = try #require(
+        controller.makeDocument(withContentsOf: input, ofType: "public.plain-text")
+          as? ScriptDocument)
+      NSDocumentController.shared.addDocument(doc)
+      imports.append(doc)
+      doc.makeWindowControllers()
+      let window = try #require(doc.windowControllers.first)
+      window.synchronizeWindowTitleWithDocumentName()
+      #expect(doc.model.title == "Opening remarks")
+      #expect(doc.fileURL == nil && doc.isDocumentEdited)
+      #expect(doc.displayName.hasPrefix("Opening remarks"))
+      #expect(window.window?.title == doc.displayName + " — Imported")
+    }
+    #expect(imports[0].displayName != imports[1].displayName)
+    let first = imports[0]
+    first.fileURL = root.appendingPathComponent("Native copy.cueflow")
+    first.windowControllers.first?.synchronizeWindowTitleWithDocumentName()
+    #expect(first.windowControllers.first?.window?.title.hasPrefix("Native copy") == true)
+    #expect(first.windowControllers.first?.window?.title.contains("Imported") == false)
+    #expect(try Data(contentsOf: input) == original)
+  }
+}
+
+extension IntegrationTests {
+  @Test func cancelledDropStopsBeforeTheNextDocument() async {
+    let files = ["First.txt", "Second.txt"].map { URL(fileURLWithPath: $0) }
+    var attempts = 0
+    let failures = await ScriptDrop.open(files) { _ in
+      attempts += 1
+      throw CancellationError()
+    }
+    #expect(attempts == 1 && failures.isEmpty)
+  }
+
+  @Test func dropReportsEachFailureAndContinuesPastCancellation() async throws {
+    let names = ["Opening.TXT", "Notes.pdf", "Cancel.rtf", "Broken.rtf", "Cues.cueflow", "End.txt"]
+    let urls = names.map { root.appendingPathComponent($0) }
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    #expect(pasteboard.writeObjects(urls as [NSURL]))
+    let read = DropEditor.fileURLs(from: pasteboard)
+    #expect(read.map(\.lastPathComponent) == names)
+    var opened: [String] = []
+    let failures = await ScriptDrop.open(read) { url in
+      switch url.lastPathComponent {
+      case "Cancel.rtf": throw CocoaError(.userCancelled)
+      case "Broken.rtf": throw ImportError.invalidRTF
+      default: opened.append(url.lastPathComponent)
+      }
+    }
+    #expect(opened == ["Opening.TXT", "Cues.cueflow", "End.txt"])
+    #expect(failures.count == 2)
+    #expect(failures.first?.contains("Notes.pdf") == true)
+    #expect(failures.last?.contains("Broken.rtf") == true)
+  }
+}
+
+extension IntegrationTests {
+  @Test func highlightedEditorTextStaysReadableAcrossAppearances() throws {
+    let doc = ScriptDocument()
+    let script = NSMutableAttributedString(
+      string: "One Two Three", attributes: [.foregroundColor: NSColor.white])
+    script.addAttribute(
+      .backgroundColor, value: NSColor.white, range: NSRange(location: 0, length: 3))
+    script.addAttributes(
+      [.backgroundColor: NSColor.black, .foregroundColor: NSColor.black],
+      range: NSRange(location: 4, length: 3))
+    doc.source = script.copy() as! NSAttributedString
+    let c = OperatorWindowController(document: doc)
+    defer { c.close() }
+    let editor = c.editor
+    let manager = try #require(editor.textLayoutManager)
+    let content = try #require(manager.textContentManager)
+    let before = try doc.data(ofType: ScriptDocument.nativeType)
+    let undo = try #require(editor.undoManager)
+    undo.removeAllActions()
+    for appearance in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+      editor.appearance = NSAppearance(named: appearance)
+      editor.refreshAppearanceRendering()
+      var colors: [Int: NSColor] = [:]
+      manager.enumerateRenderingAttributes(from: content.documentRange.location, reverse: false) {
+        _, attributes, range in
+        let start = content.offset(from: content.documentRange.location, to: range.location)
+        let end = content.offset(from: content.documentRange.location, to: range.endLocation)
+        for i in start..<end { colors[i] = attributes[.foregroundColor] as? NSColor }
+        return true
+      }
+      #expect(colors[0] == .black && colors[4] == .white)
+      #expect(colors[8] == (appearance == .aqua ? NSColor.labelColor : nil))
+      #expect(editor.attributedString() == script && doc.source == script)
+      #expect(try doc.data(ofType: ScriptDocument.nativeType) == before)
+      #expect(!undo.canUndo && !doc.isDocumentEdited)
+    }
   }
 }

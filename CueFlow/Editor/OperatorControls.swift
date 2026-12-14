@@ -2,21 +2,39 @@ import AppKit
 import CueFlowCore
 import SwiftUI
 
+struct FloatingOpacitySlider: View {
+  @ObservedObject var state: OperatorState
+  weak var controller: OperatorWindowController?
+  var body: some View {
+    Slider(
+      value: Binding(
+        get: { state.floatingOpacity },
+        set: { value in
+          state.floatingOpacity = value
+          controller?.updateFloatingOptions()
+          OperatorPreferences.store(value, key: "floatingOpacity")
+        }), in: 0.3...1
+    )
+    .accessibilityLabel("Floating window opacity").accessibilityValue(state.floatingPercent)
+  }
+}
+
 struct OperatorControls: View {
   // The tab enum reads these outside the main actor. Stored titles on this
   // view would be main-actor isolated and fail the warnings-as-errors build.
   nonisolated static let presentTabTitle = "Present"
-  nonisolated static let previewWhilePresentingTitle = "Preview while presenting"
+  nonisolated static let previewWhilePresentingTitle = "Match output mirroring and guide"
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
-  @State private var selectedCommand = PlaybackCommand.toggle
+  // SwiftUI can run a final body update or onDisappear after AppKit has released
+  // the document window. A hosted view may outlive its controller.
+  weak var controller: OperatorWindowController?
   private func binding<T>(_ path: WritableKeyPath<ReadingStyle, T>) -> Binding<T> {
     Binding(
       get: { state.style[keyPath: path] },
       set: { value in
         var style = state.style
         style[keyPath: path] = value
-        controller.changeStyle(style)
+        controller?.changeStyle(style)
       })
   }
   private func color(_ path: WritableKeyPath<ReadingStyle, [Double]>) -> Binding<Color> {
@@ -28,10 +46,9 @@ struct OperatorControls: View {
         style[keyPath: path] = [
           c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent,
         ]
-        controller.changeStyle(style)
+        controller?.changeStyle(style)
       })
   }
-  @AppStorage("inspectorTab") private var inspectorTab = InspectorTab.text.rawValue
   private enum InspectorTab: String, CaseIterable {
     case text, playback, output
     var title: String {
@@ -42,7 +59,7 @@ struct OperatorControls: View {
       }
     }
   }
-  private var tab: InspectorTab { InspectorTab(rawValue: inspectorTab) ?? .text }
+  private var tab: InspectorTab { InspectorTab(rawValue: state.inspectorTab) ?? .text }
   private var preservesSource: Bool { state.style.mode == .preserveSource }
   private var englishVoice: Bool {
     Locale(identifier: state.voiceLocale).language.languageCode?.identifier == "en"
@@ -50,7 +67,7 @@ struct OperatorControls: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Picker("Inspector", selection: $inspectorTab) {
+      Picker("Inspector", selection: $state.inspectorTab) {
         ForEach(InspectorTab.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
       }
       .pickerStyle(.segmented).labelsHidden()
@@ -69,14 +86,25 @@ struct OperatorControls: View {
     }
     // Inherit the hosting view’s appearance, including the first frame and popovers.
     .font(.system(size: 13)).controlSize(.small)
-    .onChange(of: state.countdown) { controller.saveOperatorPreferences() }
-    .onChange(of: state.hideControls) { controller.saveOperatorPreferences() }
+    .onChange(of: state.inspectorTab) {
+      if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
+        UserDefaults.standard.set(state.inspectorTab, forKey: "inspectorTab")
+      }
+    }
+    .onChange(of: state.countdown) { OperatorPreferences.store(state.countdown, key: "countdown") }
   }
 
   // MARK: Text
 
   @ViewBuilder private var textTab: some View {
-    Section("Font") {
+    Section("Text · Saved with the script") {
+      Picker("Style", selection: binding(\.mode)) {
+        Text("Use prompt style").tag(ReadingStyle.Mode.normalized)
+        Text("Keep script formatting").tag(ReadingStyle.Mode.preserveSource)
+      }
+      .help(
+        "Use prompt style sets one font and text color. Keep script formatting scales the original fonts and keeps their colors. Both keep bold and italic emphasis."
+      )
       Picker(
         "Family",
         selection: Binding(
@@ -88,7 +116,7 @@ struct OperatorControls: View {
             var style = state.style
             style.fontIdentifier = ["system", "serif"].contains(value) ? nil : value
             style.systemDesign = value == "serif" ? .serif : .default
-            controller.changeStyle(style)
+            controller?.changeStyle(style)
           })
       ) {
         Text("Studio Sans · System").tag("system")
@@ -118,19 +146,9 @@ struct OperatorControls: View {
         }
       }
       valueSlider("Line height", path: \.lineHeightMultiplier, range: 1...2)
-      LabeledContent("Typography") {
-        Picker("Typography", selection: binding(\.mode)) {
-          Text("Normalized").tag(ReadingStyle.Mode.normalized)
-          Text("Preserve Source").tag(ReadingStyle.Mode.preserveSource)
-        }
-        .labelsHidden()
-        .help(
-          "Normalized applies the font above to the whole script. Preserve Source keeps the script's own fonts and emphasis; Size scales them."
-        )
-      }
       HStack {
         Spacer()
-        Button("Other Fonts…") { controller.otherFonts() }.disabled(preservesSource)
+        Button("Other Fonts…") { controller?.otherFonts() }.disabled(preservesSource)
       }
     }
     Section("Layout") {
@@ -140,14 +158,29 @@ struct OperatorControls: View {
     }
     Section {
       ColorPicker("Text", selection: color(\.foregroundRGBA))
+        .disabled(preservesSource || state.highContrastText)
       ColorPicker("Background", selection: color(\.backgroundRGBA))
-      valueSlider("Panel opacity", path: \.textPanelOpacity, range: 0...1)
+      VStack(alignment: .leading, spacing: 4) {
+        LabeledContent("Text background opacity", value: sliderValue(\.textPanelOpacity))
+        Slider(value: binding(\.textPanelOpacity), in: 0...1)
+          .accessibilityLabel("Text background opacity")
+          .accessibilityValue(sliderValue(\.textPanelOpacity))
+      }.help("Controls the color behind the words in Floating Window and Camera Dock.")
+      Button(state.contrastAction) { controller?.toggleHighContrast() }
+        .help(
+          "Changes only the prompt in this window and its live output. Your script stays unchanged."
+        )
     } header: {
       Text("Colors")
     } footer: {
+      if state.highContrastText {
+        Text(
+          "High-contrast text is on for this window. Script colors and highlights are unchanged.")
+      } else if preservesSource {
+        Text("The script supplies text colors. Choose Use prompt style to set one color.")
+      }
       if !state.contrastWarning.isEmpty {
         Label(state.contrastWarning, systemImage: "exclamationmark.triangle")
-          .font(.caption).foregroundStyle(.secondary)
       }
     }
     Section("Reading Guide") {
@@ -165,7 +198,7 @@ struct OperatorControls: View {
               style.showsReadingGuide = true
               style.readingGuideStyle = next
             }
-            controller.changeStyle(style)
+            controller?.changeStyle(style)
           })
       ) {
         Text("Line").tag(ReadingStyle.GuideStyle.line.rawValue)
@@ -187,6 +220,7 @@ struct OperatorControls: View {
       LabeledContent("Maximum") {
         HStack(spacing: 8) {
           Slider(value: $state.maximum, in: 10...240, step: 1).onChange(of: state.maximum) {
+            guard let controller else { return }
             controller.session.suspendVoiceForManualControl("Maximum pace change")
             controller.session.configuredMax = state.maximum
             controller.perform {
@@ -195,19 +229,13 @@ struct OperatorControls: View {
                 paragraphs: controller.session.paragraphPositions,
                 wordCount: controller.session.words, lineCount: controller.session.lines)
             }
-            controller.saveOperatorPreferences()
+            OperatorPreferences.store(state.maximum, key: "maximumLPM")
           }.accessibilityLabel("Maximum lines per minute")
           Text("\(Int(state.maximum)) lpm").foregroundStyle(.secondary).monospacedDigit()
             .frame(width: 52, alignment: .trailing)
         }
       }
       .help("Upper bound for the pace slider, arrow keys, and Follow Voice.")
-      Stepper("Fine step: \(Int(state.fineStep)) lpm", value: $state.fineStep, in: 1...10)
-        .onChange(of: state.fineStep) { controller.saveOperatorPreferences() }
-        .help("Pace change for ↑ and ↓.")
-      Stepper("Jump step: \(Int(state.jumpStep)) lpm", value: $state.jumpStep, in: 1...60)
-        .onChange(of: state.jumpStep) { controller.saveOperatorPreferences() }
-        .help("Pace change for ⇧↑ and ⇧↓.")
       Picker("Countdown", selection: $state.countdown) {
         Text("Off").tag(0)
         ForEach([3, 5, 10], id: \.self) { Text("\($0) seconds").tag($0) }
@@ -224,17 +252,28 @@ struct OperatorControls: View {
       }
       HStack {
         Spacer()
-        Button("Enable Timed Scrolling") {
-          controller.enableTimedScrolling(seconds: state.duration)
+        if state.timerPending || state.timedDuration != nil {
+          Button(state.timerPending ? "Cancel" : "Turn Off") { controller?.turnOffTimedScrolling() }
+        }
+        Button(state.timedDuration == nil ? "Set Time" : "Update") {
+          controller?.enableTimedScrolling(seconds: state.duration)
         }
       }
     } header: {
-      Text("Timed Scrolling")
+      if let duration = state.timedDuration {
+        Text("Finish in \(TakeReadout.stamp(duration))")
+      } else {
+        Text("Timed Scrolling")
+      }
     } footer: {
-      Text(
-        "Fixes the pace so the take ends on time. Manual pace changes and Follow Voice turn it off."
-      )
-      .font(.caption).foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 4) {
+        if let error = state.timingError {
+          Label(error, systemImage: "exclamationmark.triangle")
+        } else if let hint = state.durationHint {
+          Text(hint)
+        }
+        Text("Setting a time stops Follow Voice. Changing pace or direction turns timing off.")
+      }.fixedSize(horizontal: false, vertical: true).font(.caption).foregroundStyle(.secondary)
     }
     if state.voiceAvailable {
       Section {
@@ -242,7 +281,7 @@ struct OperatorControls: View {
           "Language",
           selection: Binding(
             get: { state.voiceLocale },
-            set: { controller.selectVoiceLocale($0) })
+            set: { controller?.selectVoiceLocale($0) })
         ) {
           ForEach(state.voiceLocales) { locale in
             Text(locale.displayName).tag(locale.identifier)
@@ -259,7 +298,7 @@ struct OperatorControls: View {
               state.voiceInputDevices.contains { $0.uid == state.voiceInputDevice }
                 ? state.voiceInputDevice : ""
             },
-            set: { controller.selectVoiceInputDevice($0) })
+            set: { controller?.selectVoiceInputDevice($0) })
         ) {
           Text("System Default").tag("")
           ForEach(state.voiceInputDevices) { device in
@@ -288,38 +327,11 @@ struct OperatorControls: View {
       }
     }
     Section {
-      Toggle("Hide controls while playing", isOn: $state.hideControls)
-      Picker("Command", selection: $selectedCommand) {
-        ForEach(PlaybackCommand.allCases, id: \.self) { Text($0.title).tag($0) }
+      Button("Keyboard and Clicker Settings…") {
+        (NSApp.delegate as? AppDelegate)?.showSettings()
       }
-      LabeledContent("Shortcut") {
-        Text(
-          CommandRouter.map.bindings.filter { $0.command == selectedCommand }.map {
-            $0.chord.label
-          }
-          .joined(separator: " · ")
-        )
-        .foregroundStyle(.secondary)
-      }
-      HStack {
-        Spacer()
-        Button("Reset Defaults") {
-          CommandRouter.map = CommandMap()
-          controller.perform {
-            try CommandRouter.save()
-            controller.refresh()
-            state.status = "Default shortcuts restored"
-          }
-        }
-        Button("Record Shortcut…") { controller.recordShortcut(selectedCommand) }
-      }
-    } header: {
-      Text("Controls")
     } footer: {
-      Text(
-        "Shortcuts work while CueGlass is frontmost or a clicker targets it. Nothing is monitored globally."
-      )
-      .font(.caption).foregroundStyle(.secondary)
+      Text("Change shortcuts, pace steps and control visibility for all scripts in Settings.")
     }
   }
 
@@ -327,21 +339,34 @@ struct OperatorControls: View {
 
   @ViewBuilder private var outputTab: some View {
     Section {
-      Picker(
-        "Surface",
-        selection: Binding(
-          get: { controller.selectedPresentationSurface },
-          set: { controller.selectPresentationSurface($0) })
-      ) {
-        Text("Preview").tag("preview")
-        Text("Present").tag("output")
-        Text("Floating").tag("floating")
-        Text(controller.cameraDockMenuTitle).tag("cameraDock")
+      LabeledContent("Live", value: state.liveDestination ?? "Local Preview")
+      Menu("Present") {
+        Menu("On Display") {
+          ForEach(state.displays, id: \.self) { key in
+            Button(controller?.displayName(key) ?? key) {
+              guard let controller else { return }
+              controller.presentOnDisplay(key, confirm: controller.confirmPresentation)
+            }.disabled(controller?.output.map { String($0.displayID) == key } ?? false)
+          }
+        }.disabled(state.displays.isEmpty || (state.empty && !state.calibrating))
+        Button("Floating Window") { controller?.showFloating() }
+          .disabled(state.empty || controller?.selectedPresentationSurface == "floating")
+        Button("Camera Dock") { controller?.showCameraDock() }
+          .disabled(state.empty || state.dockLive || state.displays.isEmpty)
+        Divider()
+        if let title = controller?.returnFromDockTitle {
+          Button(title) { controller?.returnFromCameraDock() }
+        }
+        Button("Stop Presenting") { controller?.stopPresenting() }.disabled(
+          state.liveDestination == nil)
+      }
+      if state.liveDestination != nil {
+        Button("Stop Presenting") { controller?.stopPresenting() }
       }
       Picker(
-        "Display",
+        "Next display",
         selection: Binding(
-          get: { state.selectedDisplay }, set: { controller.selectDisplay($0) })
+          get: { state.selectedDisplay }, set: { controller?.selectDisplay($0) })
       ) {
         if !state.displays.contains(state.selectedDisplay) {
           // A selection that is not attached still needs a visible title.
@@ -352,49 +377,43 @@ struct OperatorControls: View {
           )
           .tag(state.selectedDisplay)
         }
-        ForEach(state.displays, id: \.self) { key in Text(controller.displayName(key)).tag(key) }
+        ForEach(state.displays, id: \.self) { key in
+          Text(controller?.displayName(key) ?? key).tag(key)
+        }
       }
       .disabled(state.displays.isEmpty)
-      if controller.cameraDock == nil {
+      .help(
+        "Sets the next display for Camera Dock and calibration. The live destination stays put.")
+      if controller?.cameraDock == nil {
         Toggle("Reflect horizontally", isOn: $state.horizontal).onChange(of: state.horizontal) {
-          controller.reflect()
+          controller?.reflect()
         }
         Toggle("Reflect vertically", isOn: $state.vertical).onChange(of: state.vertical) {
-          controller.reflect()
+          controller?.reflect()
         }
         Toggle(Self.previewWhilePresentingTitle, isOn: $state.calibrated).onChange(
           of: state.calibrated
         ) {
-          controller.reflect()
+          controller?.reflect()
         }
         HStack {
           Spacer()
-          Button("Calibration Pattern…") { controller.calibration() }
+          Button(state.calibrating ? "Done" : "Calibration Pattern") { controller?.calibration() }
+            .disabled(state.running || state.voiceActive)
         }
       }
     } header: {
       Text("Presentation")
     } footer: {
-      if controller.selectedPresentationSurface == "cameraDock" {
-        Text(OperatorWindowController.cameraDockCaptureDisclosure)
-          .font(.caption).foregroundStyle(.secondary)
+      if controller?.selectedPresentationSurface == "cameraDock" {
+        Text(OperatorWindowController.cameraDockCaptureDisclosure).help(
+          OperatorWindowController.cameraDockExplainer
+        )
+        .font(.caption).foregroundStyle(.secondary)
       }
     }
     Section {
-      if controller.selectedPresentationSurface == "cameraDock",
-        state.cameraDockFirstUseCalloutVisible
-      {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("Camera Dock is ready").font(.subheadline.weight(.semibold))
-          Text(OperatorWindowController.cameraDockExplainer)
-            .font(.caption).fixedSize(horizontal: false, vertical: true)
-          Button("Got it") { controller.acknowledgeCameraDockExplainer() }
-            .buttonStyle(.borderless)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Camera Dock first-use information")
-      }
-      if let map = controller.cameraDockPlacementMap {
+      if let map = controller?.cameraDockPlacementMap {
         CameraDockPlacementMapPreview(map: map)
           .aspectRatio(map.displayAspectRatio, contentMode: .fit)
           .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -409,7 +428,7 @@ struct OperatorControls: View {
           Slider(
             value: Binding(
               get: { state.cameraDockWidth },
-              set: { controller.setCameraDockWidth($0) }),
+              set: { controller?.setCameraDockWidth($0) }),
             in: 360...760, step: 20
           )
           .accessibilityLabel("Camera Dock width")
@@ -421,14 +440,14 @@ struct OperatorControls: View {
         "Visible lines: \(state.cameraDockLineCount)",
         value: Binding(
           get: { state.cameraDockLineCount },
-          set: { controller.setCameraDockLineCount($0) }),
+          set: { controller?.setCameraDockLineCount($0) }),
         in: 2...5)
       LabeledContent("Nudge") {
         HStack(spacing: 8) {
           Slider(
             value: Binding(
               get: { state.cameraDockHorizontalNudge },
-              set: { controller.setCameraDockHorizontalNudge($0) }),
+              set: { controller?.setCameraDockHorizontalNudge($0) }),
             in: -120...120, step: 8
           )
           .accessibilityLabel("Camera Dock horizontal nudge")
@@ -440,45 +459,42 @@ struct OperatorControls: View {
         "Notch island on displays without a notch",
         isOn: Binding(
           get: { state.cameraDockNotchIsland },
-          set: { controller.setCameraDockNotchIsland($0) })
+          set: { controller?.setCameraDockNotchIsland($0) })
       )
       .accessibilityLabel("Notch island on displays without a notch")
       HStack {
         Spacer()
-        Button("Reset Placement") { controller.resetCameraDockPreferences() }
+        Button("Reset Placement") { controller?.resetCameraDockPreferences() }
       }
     } header: {
       Text("Camera Dock")
+    } footer: {
+      Text("Placement is remembered for this display.")
     }
-    .onAppear { controller.setCameraDockPlacementPreviewExpanded(true) }
-    .onDisappear { controller.setCameraDockPlacementPreviewExpanded(false) }
+    .onAppear { controller?.setCameraDockPlacementPreviewExpanded(true) }
+    .onDisappear { controller?.setCameraDockPlacementPreviewExpanded(false) }
     Section {
-      LabeledContent("Opacity") {
-        HStack(spacing: 8) {
-          Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
-            controller.updateFloatingOptions()
-            controller.saveOperatorPreferences()
-          }.accessibilityLabel("Whole floating window opacity")
-          Text("\(Int(state.floatingOpacity * 100))%").foregroundStyle(.secondary)
-            .monospacedDigit().frame(width: 52, alignment: .trailing)
-        }
+      VStack(alignment: .leading, spacing: 4) {
+        LabeledContent("Window opacity", value: state.floatingPercent)
+        FloatingOpacitySlider(state: state, controller: controller)
       }
       Toggle("Over full-screen apps", isOn: $state.overFullScreen).onChange(
         of: state.overFullScreen
       ) {
-        controller.updateFloatingOptions()
-        controller.saveOperatorPreferences()
+        controller?.updateFloatingOptions()
+        OperatorPreferences.store(state.overFullScreen, key: "overFullScreen")
       }
       Toggle("Click-through while playing", isOn: $state.clickThrough).onChange(
         of: state.clickThrough
       ) {
-        controller.refresh()
-        controller.saveOperatorPreferences()
+        controller?.refresh()
+        OperatorPreferences.store(state.clickThrough, key: "clickThrough")
       }
     } header: {
       Text("Floating Window")
     } footer: {
-      if !state.contrastWarning.isEmpty {
+      Text("These settings apply to this floating window and future windows.")
+      if controller?.selectedPresentationSurface == "floating" && !state.contrastWarning.isEmpty {
         Label(state.contrastWarning, systemImage: "exclamationmark.triangle")
           .font(.caption).foregroundStyle(.secondary)
       }
@@ -527,21 +543,21 @@ struct OperatorControls: View {
       Text(state.voiceMessage).font(.caption).foregroundStyle(.secondary)
     case .needsModel:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).textSelection(.enabled)
-      Button("Install Speech Model…") { controller.installVoiceModel() }
+      Button("Install Speech Model…") { controller?.installVoiceModel() }
         .buttonStyle(.borderedProminent).tint(.accentColor)
     case .downloading(let progress):
       ProgressView(value: progress) { Text(state.voiceMessage).font(.caption) }
-      Button("Cancel Installation") { controller.cancelVoiceModelInstallation() }
+      Button("Cancel Installation") { controller?.cancelVoiceModelInstallation() }
         .buttonStyle(.bordered)
     case .waitingForModel:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
-      Button("Check Again") { controller.refreshVoiceAvailability() }
+      Button("Check Again") { controller?.refreshVoiceAvailability() }
         .buttonStyle(.bordered)
     case .ready:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
-      Button("Start Follow Voice") { controller.startVoiceFollow() }
+      Button("Start Follow Voice") { controller?.startVoiceFollow() }
         .buttonStyle(.borderedProminent).tint(.accentColor)
     case .requestingMicrophone, .starting:
       ProgressView(state.voiceMessage).controlSize(.small)
@@ -549,31 +565,31 @@ struct OperatorControls: View {
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
       HStack {
-        Button("Open Microphone Settings…") { controller.openMicrophoneSettings() }
-        Button("Try Again") { controller.startVoiceFollow() }
+        Button("Open Microphone Settings…") { controller?.openMicrophoneSettings() }
+        Button("Try Again") { controller?.startVoiceFollow() }
       }
     case .listening, .holding:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary)
-      Button("Stop Follow Voice") { controller.stopVoiceFollow() }
+      Button("Stop Follow Voice") { controller?.stopVoiceFollow() }
         .buttonStyle(.bordered).tint(.red)
     case .commandPaused:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
       HStack {
-        Button("Resume Following") { controller.startVoiceFollow(resume: true) }
-        Button("Stop Following") { controller.stopVoiceFollow() }
+        Button("Resume Following") { controller?.startVoiceFollow(resume: true) }
+        Button("Stop Follow Voice") { controller?.stopVoiceFollow() }
       }
     case .suspended:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
       HStack {
-        Button("Resume Following") { controller.startVoiceFollow(resume: true) }
-        Button("Stop Following") { controller.stopVoiceFollow() }
+        Button("Resume Following") { controller?.startVoiceFollow(resume: true) }
+        Button("Stop Follow Voice") { controller?.stopVoiceFollow() }
       }
     case .failed:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
-      Button("Check Again") { controller.refreshVoiceAvailability() }
+      Button("Check Again") { controller?.refreshVoiceAvailability() }
         .buttonStyle(.bordered)
     }
   }
@@ -590,10 +606,10 @@ struct OperatorControls: View {
     case .requestingMicrophone: ("Microphone permission", "mic", .blue)
     case .microphoneDenied: ("Microphone off", "mic.slash.fill", .red)
     case .starting: ("Starting", "waveform", .blue)
-    case .listening: ("Listening", "waveform", .red)
-    case .holding: ("Holding", "pause.circle.fill", .orange)
-    case .commandPaused: ("Paused · command ready", "pause.circle.fill", .orange)
-    case .suspended: ("Paused", "pause.circle.fill", Color(nsColor: .secondaryLabelColor))
+    case .listening: ("Mic on · Listening", "waveform", .red)
+    case .holding: ("Mic on · Holding", "mic.fill", .orange)
+    case .commandPaused: ("Mic on · Commands only", "mic.fill", .orange)
+    case .suspended: ("Mic off", "mic.slash.fill", Color(nsColor: .secondaryLabelColor))
     case .failed: ("Needs attention", "exclamationmark.triangle.fill", .red)
     }
   }

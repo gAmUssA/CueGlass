@@ -90,7 +90,7 @@ import Testing
   #expect(elapsed.value(at: 32) == 7)
   var map = CommandMap()
   #expect(map.command(for: .init("b")) == .toggle)
-  #expect(map.command(for: .init("d", command: true, option: true)) == .cameraDock)
+  #expect(map.command(for: .cameraDock) == .cameraDock)
   #expect(map.command(for: .init("up", shift: true)) == .jumpFaster)
   #expect(throws: BindingError.self) { try map.bind(.init("q", command: true), to: .reverse) }
   #expect(throws: BindingError.self) { try map.bind(.init("b"), to: .reverse) }
@@ -141,4 +141,114 @@ import Testing
   #expect(
     Contrast.worst(text: [1, 1, 1, 0], background: [0, 0, 0, 1], windowAlpha: 1, panelAlpha: 1) == 1
   )
+}
+
+@Test func rehearsalMetricsKeepUTF16OffsetsAcrossBlankLinesAndUnicode() {
+  let source = "👩‍💻 hello\r\n  \n  café\u{00a0}here\u{2029}東京"
+  let metrics = ScriptMetrics(source)
+  #expect(metrics.wordCount == 5)
+  #expect(metrics.paragraphStarts == [0, 16, 28])
+  #expect(ScriptMetrics(" \r\n\t ").paragraphStarts.isEmpty)
+  #expect(ScriptMetrics(" \r\n\t ").wordCount == 0)
+  let sequence = "🇲🇽👩‍💻e\u{301}\r\n漢字"
+  for i in 0...sequence.utf16.count {
+    let offsets = sequence.indices.map { $0.utf16Offset(in: sequence) } + [sequence.utf16.count]
+    #expect(GraphemeBoundary.alignDown(i, in: sequence) == offsets.last(where: { $0 <= i }))
+  }
+}
+
+@Test func measuredDurationRangeMatchesTheSolver() throws {
+  let range = try #require(
+    TimedScrollSolver.durationRange(
+      position: 100, end: 12100, lineAdvance: 60, maximum: 120))
+  #expect(range == 100...6000)
+  for value in [range.lowerBound, range.upperBound] {
+    let pace = try TimedScrollSolver.solve(
+      position: 100, end: 12100, seconds: value, lineAdvance: 60, maximum: 120)
+    #expect((2...120).contains(pace))
+  }
+  #expect(
+    TimedScrollSolver.durationRange(position: 0, end: 6000, lineAdvance: 1000, maximum: 240)?
+      .lowerBound == 3)
+  #expect(
+    TimedScrollSolver.durationRange(position: 20, end: 20, lineAdvance: 60, maximum: 90) == nil)
+  #expect(
+    TimedScrollSolver.durationRange(position: 0, end: nil, lineAdvance: 60, maximum: 90) == nil)
+}
+
+@Test func shortcutsRespectMacEditingAndKeepExistingClickers() throws {
+  var map = CommandMap()
+  try map.bind(.init("k"), to: .toggle)
+  for key in ["space", "b", ".", "k"] {
+    #expect(map.command(for: .init(key)) == .toggle)
+  }
+  for chord in [
+    KeyChord("escape"), KeyChord(".", command: true), KeyChord("b", command: true),
+    KeyChord("i", command: true), KeyChord("f", command: true), KeyChord("g", command: true),
+    KeyChord("t", command: true), KeyChord("i", command: true, control: true),
+    KeyChord("d", command: true, option: true), KeyChord("f", command: true, option: true),
+    KeyChord("r", command: true, option: true), KeyChord("k", command: true, option: true),
+    KeyChord("up", command: true, option: true), KeyChord("down", command: true, option: true),
+    KeyChord("tab"), KeyChord("\r"), KeyChord("space", command: true),
+    KeyChord("l", option: true, control: true),
+  ] {
+    #expect(throws: BindingError.self) { try map.bind(chord, to: .toggle) }
+  }
+  #expect(map.command(for: .init("d", command: true, option: true)) == nil)
+}
+
+@Test func individualShortcutReplacementMigrationAndReset() throws {
+  var map = CommandMap()
+  try map.bind(.init("k"), to: .toggle, replacing: .init("space"))
+  #expect(map.shortcuts(for: .toggle).map(\.label) == ["K", "B", "Period"])
+  #expect(throws: BindingError.conflict) {
+    try map.bind(.init("b"), to: .reverse, replacing: .init("r"))
+  }
+  #expect(map.command(for: .init("r")) == .reverse)
+  #expect(throws: BindingError.reserved) { try map.remove(.escape) }
+  #expect(throws: BindingError.reserved) {
+    try map.bind(.init("j"), to: .exit, replacing: .escape)
+  }
+  #expect(throws: BindingError.invalid) { try map.bind(.init("bogus"), to: .exit) }
+  try map.remove(.init("."))
+  #expect(map.shortcuts(for: .toggle).map(\.label) == ["K", "B"])
+  let roundTrip = try CommandMap.decode(JSONEncoder().encode(map))
+  #expect(roundTrip.bindings == map.bindings)
+  #expect(roundTrip.version == 2)
+  #expect(KeyChord("pagedown").label == "Page Down")
+  for command in PlaybackCommand.allCases {
+    if let shortcut = command.menuShortcut { #expect(shortcut.reserved) }
+  }
+  var old = try #require(
+    JSONSerialization.jsonObject(with: JSONEncoder().encode(map)) as? [String: Any])
+  old["version"] = 1
+  var bindings = try #require(old["bindings"] as? [[String: Any]])
+  let dock = try #require(bindings.firstIndex { $0["command"] as? String == "cameraDock" })
+  bindings[dock]["chord"] = try JSONSerialization.jsonObject(
+    with: JSONEncoder().encode(KeyChord("d", command: true, option: true)))
+  bindings.append([
+    "command": "toggle",
+    "chord": try JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(KeyChord("b", command: true))),
+  ])
+  old["bindings"] = bindings
+  let migrated = try CommandMap.decode(JSONSerialization.data(withJSONObject: old))
+  #expect(migrated.bindings == map.bindings)
+  #expect(migrated.command(for: .init("b", command: true)) == nil)
+  #expect(CommandMap().command(for: .init("space")) == .toggle)
+}
+
+@Test func promptContrastIncludesHighlightsAndBackdrop() {
+  let white: [Double] = [1, 1, 1, 1]
+  let black: [Double] = [0, 0, 0, 1]
+  #expect(
+    Contrast.worst(text: white, background: black, windowAlpha: 1, panelAlpha: 1, highlight: white)
+      == 1)
+  #expect(
+    Contrast.worst(
+      text: white, background: black, windowAlpha: 1, panelAlpha: 1, highlight: [1, 1, 1, 0]) == 21)
+  #expect(
+    Contrast.worst(text: white, background: white, windowAlpha: 1, panelAlpha: 0, onBlack: true)
+      == 21)
+  #expect(Contrast.worst(text: white, background: white, windowAlpha: 1, panelAlpha: 0) == 1)
 }

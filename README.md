@@ -28,25 +28,27 @@ CueGlass keeps your script at eye level while you speak, with a clean presentati
 
 GitHub does not publish CueGlass binaries. A local build is unsigned and not notarized, so macOS may refuse to open it; this project does not provide instructions for bypassing Gatekeeper. The universal app supports Apple silicon and Intel Macs.
 
-## What you can do
+## Rehearse a script
 
-- **Open what you have.** Plain-text, RTF, and CueGlass (`.cueflow`) documents.
-- **Set a pace and keep it.** Reading speed is in lines per minute, and font or line-height changes preserve your pace and place.
-- **Present where it suits you.** Full-screen on a chosen display, or a floating prompter window.
-- **Camera Dock (optional).** A black island anchored around the camera housing (the MacBook notch, or an emulated housing elsewhere), with the prompt just below it.
-- **Stay in control.** Reading guide, mirrored text, countdowns, timed scrolling, and keyboard or clicker controls.
-- **First launch tour.** Replay it from Help ▸ Welcome Tour.
+1. Start with a blank script, choose **Try a Sample**, or drop one or more TXT or RTF files into the editor. Imports open as separate drafts. Save each as a `.cueflow` document.
+2. Use **Find** (⌘F), click in the line you want, then choose **Start Here**. Use **Playback → Return to Rehearsal Mark** to practice that passage again.
+3. Click **Play**. With the preview focused, Space pauses or resumes. Use ↑ and ↓ to change the pace in lines per minute. **Focus Mode** enlarges the preview. **Stop Take** returns you to editing.
+4. Open **Present** to choose a display, Floating Window or Camera Dock. Camera Dock starts paused. Escape stops presenting and keeps your place in a paused local preview. Use the named **Return** command if you want to restore a previous destination from Camera Dock.
+
+The inspector holds text, guide, countdown, timing and mirroring controls. **CueGlass → Settings…** (⌘,) holds keyboard and clicker shortcuts, pace steps and control visibility. **Help → Welcome Tour** replays the introduction.
+
+For a one-minute test, try the [144-word ferry script](Fixtures/rehearsal.txt). Find “silver compass” to practice a pickup. Use sample text when checking screen sharing. Camera Dock and the floating window may be visible in a recording.
 
 ## Requirements and limits
 
 - macOS 14 or later; full runtime verification on macOS 14 is still pending.
 - Follow Voice (voice-following scroll) needs macOS 26 or later and is hidden on earlier systems. The rest of the app is unaffected.
-- The initial release is local-first: documents stay on your Mac, and iCloud synchronization is planned for a later milestone.
+- You can work with local documents offline. Cross-Mac iCloud syncing is still under test. Keep a local copy of important scripts.
 - Some advanced RTF elements may be simplified in the teleprompter view; the original source remains in the document.
 
 ## Feedback
 
-Beta feedback goes to [support@gamov.io](mailto:support@gamov.io), or open an [issue](https://github.com/gAmUssA/CueGlass/issues). See also the [privacy policy](https://gamov.io/cueglass/privacy/) and [support page](https://gamov.io/cueglass/support/).
+Send feedback through TestFlight, email [support@gamov.io](mailto:support@gamov.io) or open an [issue](https://github.com/gAmUssA/CueGlass/issues). Include your Mac model, macOS version, CueGlass build and the last action before the problem. Leave private script text out of screenshots. See also the [privacy policy](https://gamov.io/cueglass/privacy/) and [support page](https://gamov.io/cueglass/support/).
 
 ## For contributors
 

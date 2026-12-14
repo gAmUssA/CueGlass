@@ -23,12 +23,17 @@ import Testing
     #expect(PlaybackCommand.allCases.count == 11)
   }
 
-  @Test func newDocumentKeepsTheWelcomePrefix() {
-    let text = ScriptDocument().source.string
-    #expect(text.hasPrefix("Welcome to CueGlass"))
-    #expect(text.contains("choose File ▸ Open…"))
-    #expect(text.contains("Then press Play in the toolbar."))
-    #expect(!text.contains("Import a TXT"))
+  @Test func instructionsAreNotSavedAsNewScriptContent() throws {
+    let document = ScriptDocument()
+    let controller = OperatorWindowController(document: document)
+    defer { controller.close() }
+    #expect(controller.editor.string.isEmpty && document.source.length == 0)
+    #expect(controller.state.wordCount == 0 && controller.session.remainingSeconds == nil)
+    #expect(!document.isDocumentEdited)
+    controller.trySample()
+    #expect(document.source.string == ScriptDocument.sampleText)
+    document.undoManager?.undo()
+    #expect(document.source.string.isEmpty)
   }
 
   @Test func localBuildHidesICloudMenusAndWindowMenuHasStandardItems() throws {
@@ -43,29 +48,34 @@ import Testing
     let main = try #require(NSApp.mainMenu)
     let file = try #require(main.items.first { $0.title == "File" }?.submenu)
     let cloudTitles = ["Save to iCloud…", "Request iCloud Download", "Refresh iCloud Status"]
-    for title in cloudTitles {
-      let item = try #require(file.items.first { $0.title == title })
-      item.target = delegate
-    }
     file.update()
-    for title in cloudTitles {
-      let item = try #require(file.items.first { $0.title == title })
-      #expect(item.isHidden)
-      #expect(!delegate.validateMenuItem(item))
-    }
+    #expect(file.items.filter { $0.title == "Open Recent" }.count <= 1)
+    for title in cloudTitles { #expect(file.items.allSatisfy { $0.title != title }) }
+    #expect(file.items.contains { $0.title == "Save a Copy…" })
     #expect(AppDelegate.showsICloudMenus("") == false)
     #expect(AppDelegate.showsICloudMenus("iCloud.com.example.cueflow"))
     let window = try #require(main.items.first { $0.title == "Window" }?.submenu)
     #expect(window.items.contains { $0.title == "Zoom" })
     #expect(window.items.contains { $0.title == "Bring All to Front" })
     let playback = try #require(main.items.first { $0.title == "Playback" }?.submenu)
-    #expect(playback.items.contains { $0.title == "Present" })
+    #expect(!playback.items.contains { $0.title == "Present" })
+    let present = try #require(main.item(withTitle: "Present")?.submenu)
+    #expect(
+      present.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "On Display", "Floating Window", "Camera Dock", "Stop Presenting",
+      ])
+    delegate.buildMenu(containerIdentifier: "iCloud.io.gamov.cueglass")
+    let configured = try #require(NSApp.mainMenu?.item(withTitle: "File")?.submenu)
+    for title in cloudTitles {
+      let item = try #require(configured.item(withTitle: title))
+      #expect(item.target === delegate && !item.isHidden)
+    }
     #expect(!playback.items.contains { $0.title == "Show / Hide Output" })
   }
 
   @Test func operatorCopySaysPresent() {
     #expect(OperatorControls.presentTabTitle == "Present")
-    #expect(OperatorControls.previewWhilePresentingTitle == "Preview while presenting")
+    #expect(OperatorControls.previewWhilePresentingTitle == "Match output mirroring and guide")
     #expect(OperatorWindowController.unnamedPresentSurface == "Present")
     #expect(
       OperatorWindowController.presentDisplayDisconnectedRetained
@@ -79,7 +89,7 @@ import Testing
     #expect(
       OperatorWindowController.previewCaption(
         screen: nil, size: CGSize(width: 1280, height: 720), mirrored: false)
-        == "Present preview · Local 1280 × 720 · exact present layout, scaled · shown unmirrored")
+        == "Local Preview · Unmirrored · 1280 × 720")
   }
 
   @Test func operatorScreenAlertUsesStopPresenting() {

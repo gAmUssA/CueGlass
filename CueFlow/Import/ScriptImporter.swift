@@ -99,3 +99,25 @@ struct ImportResult {
     }
   }
 }
+
+/// Open one document at a time so a text encoding or import decision belongs to
+/// exactly one file. Cancel skips that file and leaves the rest of the drop intact.
+@MainActor enum ScriptDrop {
+  static func open(_ urls: [URL], using open: (URL) async throws -> Void) async -> [String] {
+    var failures: [String] = []
+    for url in urls {
+      do {
+        guard url.isFileURL, ["cueflow", "txt", "rtf"].contains(url.pathExtension.lowercased())
+        else { throw ImportError.unsupported }
+        try await open(url)
+      } catch is CancellationError {
+        break
+      } catch CocoaError.userCancelled {
+        continue
+      } catch let error as NSError {
+        failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+      }
+    }
+    return failures
+  }
+}

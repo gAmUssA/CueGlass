@@ -11,6 +11,23 @@ struct VoiceStartIntent: Equatable {
   let generation: UInt64
   let snapshotID: UUID
 }
+enum TransportAction: String {
+  case play = "Play"
+  case pause = "Pause"
+  case resume = "Resume"
+  case cancelCountdown = "Cancel Countdown"
+  case cancelStart = "Cancel Start"
+  case playForward = "Play Forward"
+  case restart = "Restart"
+  var symbol: String {
+    switch self {
+    case .pause: "pause.fill"
+    case .cancelCountdown, .cancelStart: "xmark"
+    case .restart: "backward.end.fill"
+    default: "play.fill"
+    }
+  }
+}
 @MainActor final class PlaybackSession {
   enum State { case idle, paused, running, countingDown }
   private(set) var snapshot: ScriptSnapshot?
@@ -20,7 +37,44 @@ struct VoiceStartIntent: Equatable {
   var pendingRevision = false
   var style = ReadingStyle()
   var logicalSize = CGSize(width: 1280, height: 720)
-  var message = "Ready"
+  private(set) var notice: String?
+  var message: String {
+    get {
+      if let notice { return notice }
+      if timedDuration != nil, state == .paused || state == .running {
+        return "Timed Scrolling enabled"
+      }
+      switch state {
+      case .idle: return "Ready"
+      case .paused: return "Paused"
+      case .running: return "Playing"
+      case .countingDown: return "Starting"
+      }
+    }
+    set { notice = newValue }
+  }
+  var transportAction: TransportAction {
+    if state == .countingDown { return .cancelCountdown }
+    if state == .running { return .pause }
+    if deferredStart != nil { return .cancelStart }
+    if !measuring && !voiceSessionActive {
+      if timeline.direction == .reverse, timeline.anchorPosition <= 0 { return .playForward }
+      if timeline.direction == .forward, let end = timeline.upperBound, end > 0,
+        timeline.anchorPosition >= end
+      {
+        return .restart
+      }
+    }
+    return state == .idle || (elapsedSeconds == 0 && !voiceSessionActive) ? .play : .resume
+  }
+  var durationRange: ClosedRange<Double>? {
+    guard !measuring, timeline.direction == .forward,
+      let position = try? position(at: effectiveTime)
+    else { return nil }
+    return TimedScrollSolver.durationRange(
+      position: position, end: timeline.upperBound,
+      lineAdvance: lineAdvance, maximum: configuredMax)
+  }
   var onChange: (() -> Void)?
   var clock: () -> Double = { CACurrentMediaTime() }
   var preferredLPM = 30.0, configuredMax = 240.0
@@ -85,6 +139,17 @@ struct VoiceStartIntent: Equatable {
         : 0)
     return max(0, timeline.direction == .forward ? upper - p : p) / timeline.velocity
   }
+  func clearPreviewNotice() {
+    if state == .idle { notice = nil }
+  }
+  func clearPreview() {
+    guard state == .idle else { return }
+    timeline = PlaybackTimeline()
+    words = 0
+    lines = 0
+    paragraphPositions = []
+    scrubGate = ScrubGate()
+  }
   func prepare(_ doc: ScriptDocument) throws {
     guard state == .idle else { return }
     guard doc.cloudStatus != .notDownloaded, doc.cloudStatus != .downloading else {
@@ -95,13 +160,18 @@ struct VoiceStartIntent: Equatable {
             "The newer script is still downloading. The current take was kept. Try Load Latest after download finishes."
         ])
     }
+    guard doc.hasReadableSource else {
+      throw ScriptDocument.emptyScriptError
+    }
     let nextStyle = doc.model.readingStyle
     let advance = PresentationFont.lineAdvance(nextStyle)
     let pace = try SpeedModel(
       lpm: doc.model.preferredSpeedLinesPerMinute, lineAdvance: advance,
       configuredMax: configuredMax)
     var next = PlaybackTimeline()
-    try next.setVelocity(pace.pointsPerSecond, at: clock())
+    let now = clock()
+    try next.setVelocity(pace.pointsPerSecond, at: now)
+    try next.setDirection(timeline.direction, at: now)
     snapshot = ScriptSnapshot(
       id: UUID(), documentID: doc.model.documentID, revision: doc.revision,
       attributed: doc.source.copy() as! NSAttributedString)
@@ -111,7 +181,7 @@ struct VoiceStartIntent: Equatable {
     lineAdvance = advance
     state = .paused
     pendingRevision = false
-    message = "Paused"
+    notice = nil
   }
   func toggle(_ doc: ScriptDocument) throws {
     if voiceSessionActive {
@@ -137,7 +207,7 @@ struct VoiceStartIntent: Equatable {
       countdownEnd = effectiveTime + Double(countdownSeconds)
       countdownDigit = countdownSeconds
       state = .countingDown
-      message = "Starting"
+      notice = nil
     } else {
       try start(at: effectiveTime)
     }
@@ -151,7 +221,7 @@ struct VoiceStartIntent: Equatable {
     state = .running
     countdownEnd = nil
     countdownDigit = nil
-    message = "Playing"
+    notice = nil
   }
   func pause() throws {
     suspendVoiceForManualCommand("Pause")
@@ -163,7 +233,7 @@ struct VoiceStartIntent: Equatable {
     state = .paused
     countdownEnd = nil
     countdownDigit = nil
-    message = "Paused"
+    notice = nil
     onChange?()
   }
   func pauseSafely(_ reason: String) throws {
@@ -199,7 +269,7 @@ struct VoiceStartIntent: Equatable {
     countdownDigit = nil
     elapsed = ElapsedClock()
     timedDuration = nil
-    message = "Stopped — editing enabled"
+    notice = nil
     onChange?()
   }
   func speed(_ lpm: Double) throws {
@@ -257,7 +327,11 @@ struct VoiceStartIntent: Equatable {
     timedElapsedBase = 0
     try timeline.setDirection(.forward, at: effectiveTime)
     try seek(0)
-    if duration == nil || timedDuration != nil { message = "Restarted — paused" }
+    if state == .idle {
+      notice = nil
+    } else if duration == nil || timedDuration != nil {
+      message = "Restarted — paused"
+    }
     onChange?()
   }
   func reverse() throws {
@@ -265,8 +339,8 @@ struct VoiceStartIntent: Equatable {
     if state == .countingDown { try pause() }
     try timeline.setDirection(
       timeline.direction == .forward ? .reverse : .forward, at: effectiveTime)
+    notice = timedDuration == nil ? nil : "Direction changed — Timed Scrolling off"
     timedDuration = nil
-    message = "Direction changed — Timed Scrolling off"
     onChange?()
   }
   func step(forward: Bool) throws {
@@ -285,8 +359,6 @@ struct VoiceStartIntent: Equatable {
   }
   func enableTimed(seconds: Double) throws {
     let wasFollowing = voiceSessionActive
-    suspendVoiceForManualCommand("Timed Scrolling")
-    if wasFollowing { endVoice() }
     guard timeline.direction == .forward else {
       throw NSError(
         domain: "CueGlass", code: 5,
@@ -296,16 +368,25 @@ struct VoiceStartIntent: Equatable {
     let lpm = try TimedScrollSolver.solve(
       position: try position(at: time), end: timeline.upperBound, seconds: seconds,
       lineAdvance: lineAdvance, maximum: configuredMax)
+    suspendVoiceForManualCommand("Timed Scrolling")
+    if wasFollowing { endVoice() }
+    let transitionTime = max(time, effectiveTime)
     try timeline.setVelocity(
       SpeedModel(lpm: lpm, lineAdvance: lineAdvance, configuredMax: configuredMax).pointsPerSecond,
-      at: time)
+      at: transitionTime)
     preferredLPM = lpm
     timedDuration = seconds
     timedElapsedBase = elapsedSeconds
     if wasFollowing {
-      try start(at: time)
+      try start(at: transitionTime)
     }
-    message = "Timed Scrolling enabled"
+    notice = nil
+    onChange?()
+  }
+  func disableTimed(restoring pace: Double) throws {
+    guard timedDuration != nil else { return }
+    try speed(pace)
+    message = "Timed Scrolling off"
     onChange?()
   }
   private func resolveTimed() throws {
@@ -322,14 +403,11 @@ struct VoiceStartIntent: Equatable {
   func changed(_ doc: ScriptDocument) {
     if let snapshot, snapshot.revision != doc.revision {
       pendingRevision = true
-      message = "Newer version available — pause and Load Latest"
       onChange?()
     }
   }
   func loadLatest(_ doc: ScriptDocument) throws {
-    invalidateVoiceStartIntent("Load Latest")
-    endVoice()
-    guard state != .running, state != .countingDown else {
+    guard state == .paused else {
       throw CocoaError(.validationMissingMandatoryProperty)
     }
     // Prepare and validate every replacement value before touching the existing take (T3).
@@ -341,6 +419,8 @@ struct VoiceStartIntent: Equatable {
     if same {
       try candidate.timeline.seek(to: try position(at: effectiveTime), at: candidate.effectiveTime)
     }
+    invalidateVoiceStartIntent("Load Latest")
+    endVoice()
     deferredStart = nil
     snapshot = candidate.snapshot
     timeline = candidate.timeline
@@ -556,13 +636,16 @@ struct VoiceStartIntent: Equatable {
   weak var owner: OperatorWindowController?
   func claim(_ controller: OperatorWindowController) throws {
     if let owner, owner !== controller {
-      try owner.session.pauseSafely(
-        "Another document requested presentation. Stop this take first.")
+      // A deferred start must not surprise an operator who has moved to another script.
+      if owner.session.measuring, owner.session.deferredStart != nil {
+        try owner.session.pauseSafely(
+          "Another document requested presentation. Stop this take first.")
+      }
       throw NSError(
         domain: "CueGlass", code: 2,
         userInfo: [
           NSLocalizedDescriptionKey:
-            "Stop the active take in the other document before presenting this one."
+            "Stop the take in “\(owner.script.displayName ?? "Untitled")” before starting this script."
         ])
     }
     owner = controller

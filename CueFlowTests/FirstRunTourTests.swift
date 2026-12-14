@@ -49,7 +49,9 @@ private final class MemoryDefaults: UserDefaults {
 
   private func open() async -> (OperatorWindowController, UserDefaults, NSWindow) {
     let defaults = MemoryDefaults(suiteName: nil)!
-    let controller = OperatorWindowController(document: ScriptDocument())
+    let script = ScriptDocument()
+    script.source = ScriptDocument.plainText("Practice the opening paragraph.")
+    let controller = OperatorWindowController(document: script)
     controller.tourDefaults = defaults
     let window = controller.window!
     NSApp.activate(ignoringOtherApps: true)
@@ -288,7 +290,7 @@ private final class MemoryDefaults: UserDefaults {
     #expect(TourStep.script.title == "Welcome to CueGlass")
     #expect(
       TourStep.script.body
-        == "Type or paste your script here, or open a TXT or RTF file with File ▸ Open (⌘O). You can also drop a file onto this window."
+        == "Type or paste your script here. Drop a TXT or RTF file into the script, or choose File ▸ Open (⌘O). Try a Sample inserts text you can edit."
     )
     #expect(TourStep.pace.title == "Set your pace")
     #expect(
@@ -298,12 +300,12 @@ private final class MemoryDefaults: UserDefaults {
     #expect(TourStep.play.title == "Play in the preview")
     #expect(
       TourStep.play.body
-        == "Press Play to start. Space also plays and pauses once you click outside the script text. Editing is locked while a take is playing."
+        == "Press Play to start. Space plays and pauses with the preview focused. Editing stays locked while paused. Choose Stop Take to edit."
     )
-    #expect(TourStep.present.title == "Show it to your audience")
+    #expect(TourStep.present.title == "Put the words near your camera")
     #expect(
       TourStep.present.body
-        == "Present sends the prompt to a display, a floating window, or the Camera Dock under the notch. Press Esc to stop presenting. Replay this tour any time from Help ▸ Welcome Tour."
+        == "Use Present to choose a display, Floating Window or Camera Dock. Escape stops presenting and keeps your place. Replay this tour from Help ▸ Welcome Tour."
     )
     for step in TourStep.allCases {
       #expect(!step.title.contains("CueFlow"))
@@ -427,7 +429,9 @@ private final class MemoryDefaults: UserDefaults {
 
   private func place(_ window: NSWindow, _ placement: Placement) {
     guard let visible = window.screen?.visibleFrame else { return }
-    let width = min(1100, visible.width - 40)
+    // Exercise the persistent inspector. A narrow window presents a popover
+    // instead and never moves the toolbar items.
+    let width = min(1280, max(OperatorWindowController.inspectorMinimumWidth, visible.width - 40))
     let height = min(700, visible.height - 40)
     let top = placement == .flush ? visible.maxY : visible.maxY - 300
     window.setFrame(

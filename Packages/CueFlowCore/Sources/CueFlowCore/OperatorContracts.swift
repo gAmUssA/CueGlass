@@ -26,9 +26,9 @@ public enum TimedScrollError: Error, LocalizedError, Equatable {
     case .atEnd: "Already at the end. Restart or seek back before setting a duration."
     case .unrepresentable:
       "This script and duration exceed the safe calculation range. Choose a shorter script or adjust the reading position."
-    case .tooSlow: "This duration needs less than 2 lines/min. Choose a shorter duration."
+    case .tooSlow: "This time would put the pace below 2 lines/min."
     case .tooFast(let needed, let maximum):
-      "Needs \(Self.integerText(needed, roundUp: true)) lines/min; maximum is \(Self.integerText(maximum)). Choose a longer duration."
+      "This time requires \(Self.integerText(needed, roundUp: true)) lines/min. The maximum is \(Self.integerText(maximum))."
     }
   }
   private static func integerText(_ value: Double, roundUp: Bool = false) -> String {
@@ -40,6 +40,20 @@ public enum TimedScrollError: Error, LocalizedError, Equatable {
   }
 }
 public enum TimedScrollSolver {
+  /// Seconds that can be represented at the measured line advance and legal velocity.
+  public static func durationRange(
+    position: Double, end: Double?, lineAdvance: Double, maximum: Double
+  ) -> ClosedRange<Double>? {
+    guard let end, end.isFinite, position.isFinite, end > position,
+      lineAdvance.isFinite, lineAdvance > 0, maximum.isFinite, maximum >= 2
+    else { return nil }
+    let distance = end - position
+    let minimumDuration = distance / min(2000, min(240, maximum) * lineAdvance / 60)
+    let maximumDuration = min(36000, distance / max(0.1, 2 * lineAdvance / 60))
+    guard minimumDuration > 0, minimumDuration <= maximumDuration else { return nil }
+    return minimumDuration...maximumDuration
+  }
+
   public static func solve(
     position: Double, end: Double?, seconds: Double, lineAdvance: Double, maximum: Double
   ) throws -> Double {
@@ -91,15 +105,42 @@ public struct ScrubGate: Sendable {
     -rawY * (precise ? 1 : lineAdvance) / max(0.001, scale) * (verticalReflection ? -1 : 1)
   }
 }
+/// Source statistics are independent of font and viewport. Offsets use TextKit's UTF-16 units.
+public struct ScriptMetrics: Equatable, Sendable {
+  public let paragraphStarts: [Int]
+  public let wordCount: Int
+
+  public init(_ text: String) {
+    var starts: [Int] = []
+    var start = 0
+    var offset = 0
+    var inWord = false
+    var count = 0
+    var blank = true
+    for scalar in text.unicodeScalars {
+      let space = scalar.properties.isWhitespace
+      if !space {
+        if blank {
+          starts.append(start)
+          blank = false
+        }
+        if !inWord { count += 1 }
+      }
+      inWord = !space
+      offset += scalar.value > 0xFFFF ? 2 : 1
+      if scalar == "\n" || scalar == "\r" || scalar == "\u{2029}" {
+        start = offset
+        blank = true
+      }
+    }
+    wordCount = count
+    paragraphStarts = starts
+  }
+}
+
 public enum ParagraphIndex {
   public static func starts(in text: String) -> [Int] {
-    var result: [Int] = []
-    var offset = 0
-    for line in text.components(separatedBy: "\n") {
-      if !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.append(offset) }
-      offset += line.utf16.count + 1
-    }
-    return result
+    ScriptMetrics(text).paragraphStarts
   }
   public static func target(
     position: Double, starts: [Double], forward: Bool, lineAdvance: Double, end: Double
@@ -129,7 +170,8 @@ public enum FrameClamp {
 }
 public enum Contrast {
   public static func worst(
-    text: [Double], background: [Double], windowAlpha: Double, panelAlpha: Double
+    text: [Double], background: [Double], windowAlpha: Double, panelAlpha: Double,
+    highlight: [Double]? = nil, onBlack: Bool = false
   ) -> Double {
     func luminance(_ c: [Double]) -> Double {
       zip(c, [0.2126, 0.7152, 0.0722]).reduce(0) { a, p in
@@ -137,17 +179,22 @@ public enum Contrast {
         return a + p.1 * (v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4))
       }
     }
-    return [0.0, 0.5, 1.0].map { backdrop in
-      let textAlpha = text.count > 3 ? text[3] : 1
-      let panel = panelAlpha * (background.count > 3 ? background[3] : 1)
-      let bg = (0..<3).map {
-        windowAlpha * panel * background[$0] + (1 - windowAlpha * panel) * backdrop
+    // Composite in drawing order. A highlight covers the panel, then the text
+    // covers the highlight, then the window blends over its actual backdrop.
+    let ink = text.count > 3 ? text[3] : 1
+    let panel = panelAlpha * (background.count > 3 ? background[3] : 1)
+    let tint = highlight ?? [0, 0, 0, 0]
+    let coverage = tint.count > 3 ? tint[3] : 1
+    let samples = onBlack ? [0.0] : [0.0, 0.5, 1.0]
+    return samples.map { backdrop in
+      let bg = (0..<3).map { i in
+        let base = panel * background[i] + (1 - panel) * backdrop
+        let paper = coverage * tint[i] + (1 - coverage) * base
+        return windowAlpha * paper + (1 - windowAlpha) * backdrop
       }
-      let fg = (0..<3).map {
-        windowAlpha
-          * (textAlpha * text[$0] + (1 - textAlpha)
-            * (panel * background[$0] + (1 - panel) * backdrop))
-          + (1 - windowAlpha) * backdrop
+      let fg = (0..<3).map { i in
+        let solid = windowAlpha * text[i] + (1 - windowAlpha) * backdrop
+        return ink * solid + (1 - ink) * bg[i]
       }
       let l1 = luminance(fg)
       let l2 = luminance(bg)

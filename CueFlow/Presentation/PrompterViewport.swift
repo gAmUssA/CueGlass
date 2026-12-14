@@ -13,7 +13,21 @@ import QuartzCore
   let guide = ReadingGuideView()
   let panelBackground = NSView()
   let countdown = NSTextField(labelWithString: "")
+  private let countdownBackdrop = NSView()
+  private var visibleDigit: Int?
   private var measurementGeneration = 0
+  private(set) var metrics = ScriptMetrics("")
+  private var displayed: ScriptSnapshot?
+  private var configuredSize = CGSize.zero
+  private var settledLayout: Layout?
+
+  struct Layout {
+    let end: Double
+    let paragraphs: [Double]
+    let words: Int
+    let lines: Int
+  }
+
   private var fadesTopEdge = true
   private(set) var layoutCount = 0
   private(set) var measurementChunkCount = 0
@@ -23,8 +37,85 @@ import QuartzCore
   var driver: DisplayLinkDriver?
   private(set) var currentPosition: Double = 0
   private(set) var topPadding: Double = 0
-  private var snapshotID: UUID?
+  private var snapshotID: UUID? { displayed?.id }
   private var style = ReadingStyle()
+  private var promptInks: Set<PromptInk> = []
+  private(set) var contrastInk: NSColor?
+
+  enum Backing {
+    case opaque
+    case floating(alpha: Double)
+    case dock
+  }
+
+  /// Change only color attributes in this viewport's derived storage. TextKit
+  /// caches visible fragments, so rendering attributes alone can leave the old
+  /// colors onscreen until the next appearance change. No font or layout changes.
+  private func applyContrastInk(_ ink: NSColor?) {
+    guard ink != contrastInk, let storage = text.textStorage,
+      let originalColors = displayed?.attributed,
+      storage.length == originalColors.length
+    else { return }
+    contrastInk = ink
+    let range = NSRange(location: 0, length: storage.length)
+    storage.beginEditing()
+    defer { storage.endEditing() }
+    storage.removeAttribute(.backgroundColor, range: range)
+    if let ink {
+      storage.addAttribute(.foregroundColor, value: ink, range: range)
+      return
+    }
+    storage.removeAttribute(.foregroundColor, range: range)
+    if style.mode == .normalized {
+      storage.addAttribute(
+        .foregroundColor, value: PresentationBuilder.color(style.foregroundRGBA),
+        range: range)
+    }
+    originalColors.enumerateAttributes(in: range) { attributes, run, _ in
+      if self.style.mode == .preserveSource, let color = attributes[.foregroundColor] {
+        storage.addAttribute(.foregroundColor, value: color, range: run)
+      }
+      if let highlight = attributes[.backgroundColor] {
+        storage.addAttribute(.backgroundColor, value: highlight, range: run)
+      }
+    }
+  }
+
+  func updateContrast(highContrast: Bool, backing: Backing) -> Double {
+    var windowAlpha = 1.0
+    var panelAlpha = 1.0
+    var onBlack = false
+    switch backing {
+    case .opaque: break
+    case .floating(let alpha):
+      windowAlpha = alpha
+      panelAlpha = style.textPanelOpacity
+    case .dock:
+      panelAlpha = panelBackground.isHidden ? 0 : style.textPanelOpacity
+      onBlack = true
+    }
+    func ratio(_ ink: [Double], highlight: [Double]? = nil) -> Double {
+      Contrast.worst(
+        text: ink, background: style.backgroundRGBA, windowAlpha: windowAlpha,
+        panelAlpha: panelAlpha, highlight: highlight, onBlack: onBlack)
+    }
+    if highContrast {
+      let white = ratio([1, 1, 1, 1])
+      let black = ratio([0, 0, 0, 1])
+      applyContrastInk(white >= black ? .white : .black)
+      return max(white, black)
+    }
+    applyContrastInk(nil)
+    var worst = 21.0
+    text.effectiveAppearance.performAsCurrentDrawingAppearance {
+      for pair in promptInks {
+        let foreground = pair.foreground.flatMap(PromptInk.rgba) ?? style.foregroundRGBA
+        worst = min(worst, ratio(foreground, highlight: pair.highlight.flatMap(PromptInk.rgba)))
+        if worst == 1 { break }
+      }
+    }
+    return worst
+  }
   private var preparedUntil: Double = 0
   private(set) var endPosition: Double?
   private(set) var voiceLineTable: VoiceLineTable?
@@ -49,11 +140,15 @@ import QuartzCore
     scroll.horizontalScrollElasticity = .none
     text.isEditable = false
     text.isSelectable = false
+    text.setAccessibilityLabel("Read-only prompt")
+    text.setAccessibilityElement(false)
     text.drawsBackground = false
     text.isVerticallyResizable = true
     text.isHorizontallyResizable = false
     text.wantsLayer = true
-    text.textContainer?.widthTracksTextView = true
+    // configure fixes the column in logical points. Letting a scaled clip view
+    // round it to backing pixels can rewrap text when the operator resizes.
+    text.textContainer?.widthTracksTextView = false
     text.textContainer?.heightTracksTextView = false
     scroll.documentView = text
     panelBackground.wantsLayer = true
@@ -66,7 +161,13 @@ import QuartzCore
     countdown.font = .monospacedDigitSystemFont(ofSize: 96, weight: .semibold)
     countdown.textColor = .white
     countdown.isHidden = true
-    addSubview(countdown)
+    countdownBackdrop.isHidden = true
+    countdownBackdrop.wantsLayer = true
+    countdownBackdrop.layer?.backgroundColor = NSColor(white: 0.065, alpha: 0.96).cgColor
+    countdownBackdrop.layer?.borderColor = NSColor(white: 1, alpha: 0.35).cgColor
+    countdownBackdrop.layer?.borderWidth = 1
+    addSubview(countdownBackdrop)
+    countdownBackdrop.addSubview(countdown)
     #if DEBUG
       NotificationCenter.default.addObserver(
         self, selector: #selector(legacyFallback),
@@ -87,11 +188,18 @@ import QuartzCore
   ) {
     measurementGeneration += 1
     layoutCount += 1
-    snapshotID = snapshot.id
+    // Canonically equivalent strings can have different UTF-16 paragraph offsets.
+    if displayed?.attributed.string.utf8.elementsEqual(snapshot.attributed.string.utf8) != true {
+      metrics = ScriptMetrics(snapshot.attributed.string)
+    }
+    displayed = snapshot
+    configuredSize = size
+    settledLayout = nil
     voiceLineTable = nil
     self.style = style
     self.fadesTopEdge = fadesTopEdge
     frame.size = size
+    layoutCountdown(in: size)
     topPadding = size.height * (guideFractionOverride ?? style.readingGuideFraction)
     scroll.frame = bounds
     let columnFraction = columnWidthFractionOverride ?? style.columnWidthFraction
@@ -100,7 +208,11 @@ import QuartzCore
     text.textContainerInset = CGSize(width: insetX, height: topPadding)
     text.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
     text.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
-    let built = PresentationBuilder.build(snapshot.attributed, style: style)
+    contrastInk = nil
+    promptInks.removeAll(keepingCapacity: true)
+    let built = PresentationBuilder.build(snapshot.attributed, style: style) { [self] ink in
+      promptInks.insert(ink)
+    }
     text.textStorage?.setAttributedString(
       centersText ? PresentationBuilder.centered(built) : built)
     updateAids(style)
@@ -109,19 +221,29 @@ import QuartzCore
     prepareLayout(around: 0)
     apply(position: currentPosition)
   }
+  // Size the badge during preparation. A display tick only changes the digit.
+  private func layoutCountdown(in size: CGSize) {
+    let fontSize = min(96, max(18, size.height * (compactCountdown ? 0.42 : 0.2)))
+    countdown.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
+    let width = ceil(fontSize * 1.8)
+    let height = ceil(fontSize * 1.5)
+    countdownBackdrop.frame = CGRect(
+      x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+    countdownBackdrop.layer?.cornerRadius = height * 0.3
+    let line = countdown.intrinsicContentSize.height
+    countdown.frame = CGRect(x: 0, y: (height - line) / 2, width: width, height: line)
+  }
   func showCountdown(_ digit: Int?) {
-    if digit == nil && countdown.isHidden { return }
+    guard digit != visibleDigit else { return }
+    visibleDigit = digit
+    countdownBackdrop.isHidden = digit == nil
     countdown.isHidden = digit == nil
-    if let digit, countdown.stringValue != String(digit) { countdown.stringValue = String(digit) }
-    if compactCountdown {
-      countdown.font = .monospacedDigitSystemFont(
-        ofSize: min(96, max(28, bounds.height * 0.45)), weight: .semibold)
-    }
-    countdown.frame = CGRect(x: 0, y: bounds.height * 0.25, width: bounds.width, height: 120)
+    if let digit { countdown.stringValue = String(digit) }
   }
   func updateAids(_ next: ReadingStyle) {
     let previous = style
-    if previous.foregroundRGBA != next.foregroundRGBA && next.mode == .normalized {
+    if contrastInk == nil, previous.foregroundRGBA != next.foregroundRGBA, next.mode == .normalized
+    {
       text.textStorage?.addAttribute(
         .foregroundColor, value: PresentationBuilder.color(next.foregroundRGBA),
         range: NSRange(location: 0, length: text.string.utf16.count))
@@ -162,6 +284,32 @@ import QuartzCore
       scroll.layer?.mask = nil
     }
   }
+  /// Use the same two bounded passes for a rehearsal and a take. The first establishes
+  /// the text extent. Settling the viewport before the second gives stable line positions.
+  func measureSettledLayout(completion: @escaping (Double, [Double], Int, Int) -> Void) {
+    measure { [weak self] _, _, _, _ in
+      guard let self else { return }
+      _ = self.captureAnchor()
+      self.measure { [weak self] end, paragraphs, words, lines in
+        self?.settledLayout = Layout(end: end, paragraphs: paragraphs, words: words, lines: lines)
+        completion(end, paragraphs, words, lines)
+      }
+    }
+  }
+  /// A local rehearsal and its take can share the exact TextKit layout. Rebind the
+  /// snapshot ID so that old reading anchors still expire on Play and Stop.
+  func reuseLocalLayout(for snapshot: ScriptSnapshot, style: ReadingStyle, size: CGSize) -> Layout?
+  {
+    guard let settledLayout, let prior = displayed, !centersText,
+      columnWidthFractionOverride == nil,
+      configuredSize == size, self.style == style, prior.documentID == snapshot.documentID,
+      prior.revision == snapshot.revision,
+      prior.attributed === snapshot.attributed || prior.attributed.isEqual(to: snapshot.attributed)
+    else { return nil }
+    displayed = snapshot
+    return settledLayout
+  }
+
   /// Bounded work per main-run-loop turn; never called by the display callback.
   func measure(completion: @escaping (Double, [Double], Int, Int) -> Void) {
     guard let manager = text.textLayoutManager, let content = manager.textContentManager else {
@@ -172,8 +320,8 @@ import QuartzCore
     let sourceLength = text.string.utf16.count
     measurementChunkCount = 0
     measurementWorstSeconds = 0
-    let offsets = Set(ParagraphIndex.starts(in: text.string))
-    let wordCount = text.string.split(whereSeparator: { $0.isWhitespace }).count
+    let offsets = Set(metrics.paragraphStarts)
+    let wordCount = metrics.wordCount
     var positions: [Double] = []
     var voiceLines: [VoiceLine] = []
     var lines = 0
@@ -311,7 +459,33 @@ import QuartzCore
         .height * anchor.intraLineFraction)
   }
 }
+/// An optical alignment target lives above the prompt, outside the document and TextKit.
+@MainActor final class CalibrationTarget: NSView {
+  var guideFraction = 0.4 { didSet { needsDisplay = true } }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.black.setFill()
+    bounds.fill()
+    let size = min(bounds.width / 22, bounds.height / 6)
+    let guide = bounds.height * (1 - guideFraction)
+    NSColor.systemOrange.setFill()
+    NSRect(x: 0, y: guide, width: bounds.width, height: max(2, size / 18)).fill()
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.alignment = .center
+    for (index, label) in ["↑ UP", "LEFT ←  ABC 123  → RIGHT", "DOWN ↓"].enumerated() {
+      let y = bounds.midY + CGFloat(1 - index) * bounds.height * 0.32
+      label.draw(
+        in: NSRect(x: 0, y: y - size * 0.7, width: bounds.width, height: size * 1.4),
+        withAttributes: [
+          .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold),
+          .foregroundColor: NSColor.white, .paragraphStyle: paragraph,
+        ])
+    }
+  }
+}
 @MainActor final class ReflectionContainerView: NSView {
+  let calibrationTarget = CalibrationTarget()
+
   let viewport = PrompterViewport(frame: .zero)
   var horizontal = false { didSet { needsLayout = true } }
   var vertical = false { didSet { needsLayout = true } }
@@ -319,11 +493,19 @@ import QuartzCore
     super.init(frame: frame)
     wantsLayer = true
     addSubview(viewport)
+    calibrationTarget.isHidden = true
+    calibrationTarget.autoresizingMask = [.width, .height]
+    calibrationTarget.wantsLayer = true
+    calibrationTarget.layerContentsRedrawPolicy = .onSetNeedsDisplay
+    calibrationTarget.setAccessibilityLabel("Calibration pattern")
+    addSubview(calibrationTarget)
   }
   required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
   override func layout() {
     super.layout()
     viewport.frame = bounds
+    calibrationTarget.frame = bounds
+    calibrationTarget.needsDisplay = true
     let a = Affine2D.reflection(
       width: bounds.width, height: bounds.height, horizontal: horizontal, vertical: vertical)
     var transform = CATransform3DIdentity
@@ -335,8 +517,39 @@ import QuartzCore
   }
 }
 @MainActor final class ScaledPreviewContainer: NSView {
+  override var acceptsFirstResponder: Bool { true }
+  override func becomeFirstResponder() -> Bool {
+    needsDisplay = true
+    return true
+  }
+  override func resignFirstResponder() -> Bool {
+    needsDisplay = true
+    return true
+  }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    super.hitTest(point) == nil ? nil : self
+  }
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(self)
+  }
+  override func scrollWheel(with event: NSEvent) {
+    reflection.viewport.onScrub?(event)
+  }
+  override func drawFocusRingMask() {
+    NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+  }
+  override var focusRingMaskBounds: NSRect { bounds }
   let reflection = ReflectionContainerView(frame: .zero)
   let placementMapView = CameraDockPlacementMapView(frame: .zero)
+  private let emptyHint = NSTextField(wrappingLabelWithString: "Your script will appear here.")
+  var showsEmptyState = false {
+    didSet {
+      guard showsEmptyState != oldValue else { return }
+      emptyHint.isHidden = !showsEmptyState
+      reflection.viewport.hidesReadingGuide = showsEmptyState
+      reflection.viewport.updateReadingGuideVisibility()
+    }
+  }
   var logicalSize = CGSize(width: 1280, height: 720) {
     didSet {
       reflection.bounds = CGRect(origin: .zero, size: logicalSize)
@@ -346,9 +559,25 @@ import QuartzCore
   }
   override init(frame: NSRect) {
     super.init(frame: frame)
+    focusRingType = .exterior
+    setAccessibilityElement(true)
+    setAccessibilityRole(.group)
+    setAccessibilityLabel("Prompt preview")
+    setAccessibilityHelp("Focus to use playback shortcuts. Scroll to scrub.")
     addSubview(reflection)
     placementMapView.isHidden = true
     addSubview(placementMapView)
+    emptyHint.isHidden = true
+    emptyHint.alignment = .center
+    emptyHint.font = .preferredFont(forTextStyle: .body)
+    emptyHint.textColor = NSColor(white: 0.8, alpha: 1)
+    emptyHint.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(emptyHint)
+    NSLayoutConstraint.activate([
+      emptyHint.centerXAnchor.constraint(equalTo: centerXAnchor),
+      emptyHint.centerYAnchor.constraint(equalTo: centerYAnchor),
+      emptyHint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+    ])
     wantsLayer = true
     layer?.backgroundColor = NSColor.black.cgColor
   }
