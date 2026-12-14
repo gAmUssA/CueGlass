@@ -136,6 +136,51 @@ struct EditorTakeBanner: View {
     .accessibilityLabel("Editing locked during the take")
   }
 }
+extension VoiceFollowUIState {
+  var microphoneLabel: String? {
+    switch self {
+    case .requestingMicrophone: "Waiting for microphone permission"
+    case .starting: "Starting microphone…"
+    case .listening: "Mic on · Listening"
+    case .holding: "Mic on · Holding"
+    case .commandPaused: "Mic on · Commands only"
+    case .suspended: "Mic off"
+    default: nil
+    }
+  }
+}
+
+struct MicrophoneStrip: View {
+  @ObservedObject var state: OperatorState
+  unowned let controller: OperatorWindowController
+
+  var body: some View {
+    if let label = state.voiceState.microphoneLabel {
+      HStack(spacing: 10) {
+        Label(label, systemImage: microphoneSymbol)
+          .font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+          .help(state.voiceMessage)
+        Spacer(minLength: 0)
+        if state.voiceSuspended {
+          Button("Resume") { controller.startVoiceFollow(resume: true) }
+            .accessibilityLabel("Resume Follow Voice")
+        }
+        Button("Stop Follow Voice") { controller.stopVoiceFollow() }
+      }
+      .controlSize(.small)
+      .accessibilityElement(children: .contain)
+    }
+  }
+
+  private var microphoneSymbol: String {
+    switch state.voiceState {
+    case .suspended: "mic.slash.fill"
+    case .starting, .requestingMicrophone: "mic"
+    default: "mic.fill"
+    }
+  }
+}
+
 struct StageFooter: View {
   @ObservedObject var state: OperatorState
   unowned let controller: OperatorWindowController
@@ -156,6 +201,14 @@ struct StageFooter: View {
         ).textFieldStyle(.roundedBorder).frame(width: 54)
         Text("lpm").font(.system(size: 11)).foregroundStyle(.secondary)
       }
+      .opacity(state.secondaryControlsHidden ? 0 : 1)
+      if state.dockLive {
+        Label(
+          OperatorWindowController.cameraDockCaptureDisclosure,
+          systemImage: "rectangle.on.rectangle"
+        )
+        .font(.callout).fixedSize(horizontal: false, vertical: true)
+      }
       if state.calibrating {
         HStack {
           Text("Calibration pattern").font(.headline)
@@ -163,19 +216,14 @@ struct StageFooter: View {
           Button("Done") { controller.endCalibration() }
         }
       }
-      if state.active && state.voiceActive {
-        HStack(spacing: 8) {
-          Circle().fill(state.voiceSuspended ? .orange : .green).frame(width: 6, height: 6)
-          Text(state.voiceMessage).font(.system(size: 11)).lineLimit(1)
-          Spacer(minLength: 0)
-          if state.voiceSuspended {
-            Button("Resume Following") { controller.startVoiceFollow(resume: true) }
-              .controlSize(.small)
+      if state.voiceState.microphoneLabel != nil {
+        VStack(alignment: .leading, spacing: 4) {
+          MicrophoneStrip(state: state, controller: controller)
+          if !state.voiceInputNotice.isEmpty {
+            Label(state.voiceInputNotice, systemImage: "exclamationmark.triangle")
+              .font(.callout).fixedSize(horizontal: false, vertical: true)
           }
-          Button(state.voiceSuspended ? "Stop Following" : "Stop Follow Voice") {
-            controller.stopVoiceFollow()
-          }.controlSize(.small)
-        }.padding(8).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        }.padding(8).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
       }
       if state.pending || noticeStatus != nil {
         // Notices are inline banners, not alerts (Quiet Studio ⑥).
@@ -208,7 +256,8 @@ struct StageFooter: View {
       Text(
         "↑ ↓ fine \(Int(state.fineStep)) lpm · ⇧↑ ⇧↓ jump \(Int(state.jumpStep)) lpm · scroll over stage to scrub (pauses)"
       )
-      .font(.system(size: 10)).foregroundStyle(.tertiary)
+      .font(.body).foregroundStyle(.secondary)
+      .opacity(state.secondaryControlsHidden ? 0 : 1)
     }.padding(16).foregroundStyle(.primary).environment(\.colorScheme, .dark)
   }
 }

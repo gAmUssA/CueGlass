@@ -118,6 +118,7 @@ import Testing
           ?? "Paragraph \(index) alpha beta gamma delta epsilon"
       }.joined(separator: "\n"))
     let controller = OperatorWindowController(document: doc)
+    controller.confirmPresentation = { _ in .alertFirstButtonReturn }
     controller.session.clock = { 0 }
     controller.state.countdown = 5
     try controller.session.prepare(doc)
@@ -733,7 +734,7 @@ import Testing
         return disappearsDuringRecovery && recoveryReads == 1 ? [display] : []
       }
 
-      c.hideOutput()
+      c.returnFromCameraDock()
       c.preview.reflection.viewport.driver?.stop()
       #expect(c.output == nil && c.cameraDock == nil)
       #expect(!c.pendingPlay && !c.pendingResume)
@@ -828,7 +829,7 @@ import Testing
         #expect(c.session.state == .running)
         #expect(!c.state.cameraDockReady)
 
-        c.hideOutput()
+        c.returnFromCameraDock()
         #expect(c.pendingResume, "return did not restore the source's running intent")
         c.floating?.reflection.viewport.driver?.authoritative = false
         c.output?.reflection.viewport.driver?.authoritative = false
@@ -842,30 +843,44 @@ import Testing
     }
   }
 
-  @Test func cameraDockFirstUseCalloutIsNonmodalAndAcknowledgementDismissesForSession() async throws
-  {
+  @Test func cameraDockAsksBeforeExposureAndRemembersOnlyAcceptance() async throws {
     let c = try await prepared()
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
-    c.state.selectedDisplay = display.selectionKey
-
+    c.selectDisplay(display.selectionKey)
+    c.showFloating()
+    c.authoritative.driver = nil
+    await settle(c)
+    c.state.countdown = 0
+    c.toggle()
+    let original = c.floating
+    var alerts = 0
+    c.confirmPresentation = { [weak c] alert in
+      alerts += 1
+      #expect(alert.buttons.map(\.title) == ["Open Camera Dock", "Cancel"])
+      #expect(
+        alert.informativeText.hasPrefix(
+          "This prompt may appear in full-screen shares and recordings."))
+      #expect(c?.cameraDock == nil)
+      #expect(c?.floating === original)
+      #expect(c?.session.state == .running)
+      return alerts == 1 ? .alertSecondButtonReturn : .alertFirstButtonReturn
+    }
     c.showCameraDock()
-    #expect(c.cameraDock != nil)
-    #expect(c.state.cameraDockFirstUseCalloutVisible)
-    #expect(NSApp.modalWindow == nil)
-    #expect(
-      OperatorWindowController.cameraDockCaptureDisclosure
-        == "The prompt may appear in screen recordings and full-display shares.")
+    #expect(alerts == 1 && c.floating === original)
+    #expect(c.session.state == .running && !c.state.dockLive)
+    c.execute(.cameraDock)
+    await settle(c)
+    #expect(c.cameraDock != nil && c.state.dockLive)
     #expect(c.preview.placementMapView.isHidden)
     #expect(c.preview.placementMapView.map?.caption.contains("CAMERA DOCK") == true)
-
-    c.acknowledgeCameraDockExplainer()
-    #expect(!c.state.cameraDockFirstUseCalloutVisible)
+    #expect(c.returnFromDockTitle == "Return to Floating Window and Resume")
     c.hideOutput()
     await settle(c)
     c.showCameraDock()
-    #expect(c.cameraDock != nil)
-    #expect(!c.state.cameraDockFirstUseCalloutVisible)
+    #expect(c.cameraDock != nil && c.state.dockLive)
+    #expect(alerts == 2)
+    #expect(c.returnFromDockTitle == "Return to Local Preview Paused")
     #expect(NSApp.modalWindow == nil)
   }
 
@@ -1377,6 +1392,7 @@ import Testing
     document.source = NSAttributedString(
       string: "North wind carries the lantern home.\nEast wind carries the harbor light.")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer {
       c.stop()
       c.close()
@@ -1782,7 +1798,7 @@ import Testing
     expectOneSurface("preview")
   }
 
-  @Test func cameraDockExitRestoresPriorFloatingAndOutputSurfaces() async throws {
+  @Test func explicitReturnRestoresFloatingAndEscapeKeepsAPausedPreview() async throws {
     let c = try await prepared()
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
@@ -1797,7 +1813,7 @@ import Testing
     c.cameraDock?.reflection.viewport.driver?.stop()
     c.cameraDock?.reflection.viewport.driver = nil
     await settle(c)
-    c.stopPresenting()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.selectedPresentationSurface == "floating")
     #expect(c.floating?.isCameraDock == false)
@@ -1823,8 +1839,9 @@ import Testing
         isARepeat: false, keyCode: 53))
     #expect(CommandRouter.route(escape, window: dockWindow, controller: c))
     await settle(c)
-    #expect(c.selectedPresentationSurface == "output")
-    #expect(c.output != nil && c.floating == nil)
+    #expect(c.selectedPresentationSurface == "preview")
+    #expect(c.session.state == .paused)
+    #expect(c.output == nil && c.floating == nil)
     #expect(c.authoritative.captureAnchor()?.utf16Offset == outputAnchor.utf16Offset)
   }
 
@@ -1970,7 +1987,7 @@ import Testing
     c.screensChanged()
     #expect(c.cameraDock === dock)
 
-    c.stopPresenting()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.cameraDock == nil)
     #expect(c.output == nil)
@@ -2017,7 +2034,7 @@ import Testing
     #expect(dock.displayID == b.id)
     #expect(c.output == nil)
 
-    c.stopPresenting()
+    c.returnFromCameraDock()
     c.output?.reflection.viewport.driver?.stop()
     c.output?.reflection.viewport.driver = nil
     await settle(c)
@@ -2107,7 +2124,7 @@ import Testing
     c.toggle()
     await settle(c)
     #expect(session.state == .running)
-    c.hideOutput()
+    c.returnFromCameraDock()
     await settle(c)
     #expect(c.selectedPresentationSurface == "preview")
     #expect(session.state == .running)
@@ -3278,6 +3295,7 @@ import Testing
       let document = ScriptDocument()
       document.source = NSAttributedString(string: "An idle take must remain idle.")
       let controller = OperatorWindowController(document: document)
+      controller.confirmPresentation = { _ in .alertFirstButtonReturn }
       defer {
         controller.stop()
         controller.close()
@@ -3456,6 +3474,7 @@ import Testing
     let document = ScriptDocument()
     document.source = NSAttributedString(string: "")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer { c.close() }
     let display = try #require(DisplayDescriptor.all().first)
     c.state.selectedDisplay = display.selectionKey
@@ -3521,6 +3540,7 @@ import Testing
     document.source = NSAttributedString(
       string: "North wind carries the lantern home.\nEast wind carries the harbor light.")
     let c = OperatorWindowController(document: document)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     defer {
       c.stop()
       c.close()

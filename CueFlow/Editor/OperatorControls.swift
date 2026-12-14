@@ -299,7 +299,10 @@ struct OperatorControls: View {
       }
     }
     Section {
-      Toggle("Hide controls while playing", isOn: $state.hideControls)
+      Toggle("Hide extra controls while playing", isOn: $state.hideControls)
+        .help(
+          "Hide pace and navigation after two seconds. Pause, Present, notices and the Controls window stay available."
+        )
       Picker("Command", selection: $selectedCommand) {
         ForEach(PlaybackCommand.allCases, id: \.self) { Text($0.title).tag($0) }
       }
@@ -388,23 +391,15 @@ struct OperatorControls: View {
       Text("Presentation")
     } footer: {
       if controller.selectedPresentationSurface == "cameraDock" {
-        Text(OperatorWindowController.cameraDockCaptureDisclosure)
-          .font(.caption).foregroundStyle(.secondary)
+        Text(OperatorWindowController.cameraDockCaptureDisclosure).help(
+          OperatorWindowController.cameraDockExplainer
+        )
+        .font(.caption).foregroundStyle(.secondary)
       }
     }
     Section {
-      if controller.selectedPresentationSurface == "cameraDock",
-        state.cameraDockFirstUseCalloutVisible
-      {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("Camera Dock is ready").font(.subheadline.weight(.semibold))
-          Text(OperatorWindowController.cameraDockExplainer)
-            .font(.caption).fixedSize(horizontal: false, vertical: true)
-          Button("Got it") { controller.acknowledgeCameraDockExplainer() }
-            .buttonStyle(.borderless)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Camera Dock first-use information")
+      if state.dockLive, let title = controller.returnFromDockTitle {
+        Button(title) { controller.returnFromCameraDock() }
       }
       if let map = controller.cameraDockPlacementMap {
         CameraDockPlacementMapPreview(map: map)
@@ -573,14 +568,14 @@ struct OperatorControls: View {
         horizontal: false, vertical: true)
       HStack {
         Button("Resume Following") { controller.startVoiceFollow(resume: true) }
-        Button("Stop Following") { controller.stopVoiceFollow() }
+        Button("Stop Follow Voice") { controller.stopVoiceFollow() }
       }
     case .suspended:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).fixedSize(
         horizontal: false, vertical: true)
       HStack {
         Button("Resume Following") { controller.startVoiceFollow(resume: true) }
-        Button("Stop Following") { controller.stopVoiceFollow() }
+        Button("Stop Follow Voice") { controller.stopVoiceFollow() }
       }
     case .failed:
       Text(state.voiceMessage).font(.caption).foregroundStyle(.primary).textSelection(.enabled)
@@ -602,10 +597,10 @@ struct OperatorControls: View {
     case .requestingMicrophone: ("Microphone permission", "mic", .blue)
     case .microphoneDenied: ("Microphone off", "mic.slash.fill", .red)
     case .starting: ("Starting", "waveform", .blue)
-    case .listening: ("Listening", "waveform", .red)
-    case .holding: ("Holding", "pause.circle.fill", .orange)
-    case .commandPaused: ("Paused · command ready", "pause.circle.fill", .orange)
-    case .suspended: ("Paused", "pause.circle.fill", Color(nsColor: .secondaryLabelColor))
+    case .listening: ("Mic on · Listening", "waveform", .red)
+    case .holding: ("Mic on · Holding", "mic.fill", .orange)
+    case .commandPaused: ("Mic on · Commands only", "mic.fill", .orange)
+    case .suspended: ("Mic off", "mic.slash.fill", Color(nsColor: .secondaryLabelColor))
     case .failed: ("Needs attention", "exclamationmark.triangle.fill", .red)
     }
   }

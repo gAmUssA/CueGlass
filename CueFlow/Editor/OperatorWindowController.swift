@@ -27,7 +27,11 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var jumpStep = 10.0
   @Published var countdown = 0
   @Published var duration = 300.0
-  @Published var hideControls = false
+  @Published var hideControls = false {
+    didSet { if !hideControls { onShowControls?() } }
+  }
+  @Published var secondaryControlsHidden = false
+  var onShowControls: (() -> Void)?
   @Published var floatingOpacity = 0.85
   @Published var clickThrough = false
   @Published var overFullScreen = true
@@ -64,25 +68,25 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var cameraDockHorizontalNudge = 0.0
   @Published var cameraDockNotchIsland = true
   @Published var cameraDockReady = false
-  @Published var cameraDockFirstUseCalloutVisible = false
+  @Published var dockLive = false
   @Published var cameraDockPlacementPreviewExpanded = false
 }
 
 private enum CameraDockReturnSurface {
   case preview(CGSize, wasRunning: Bool)
   case floating(CGSize, wasRunning: Bool)
-  case output(String, CGSize, wasRunning: Bool)
+  case output(String, DisplayPreference?, CGSize, wasRunning: Bool)
 
   var logicalSize: CGSize {
     switch self {
-    case .preview(let size, _), .floating(let size, _), .output(_, let size, _): size
+    case .preview(let size, _), .floating(let size, _), .output(_, _, let size, _): size
     }
   }
 
   var wasRunning: Bool {
     switch self {
     case .preview(_, let wasRunning), .floating(_, let wasRunning),
-      .output(_, _, let wasRunning):
+      .output(_, _, _, let wasRunning):
       wasRunning
     }
   }
@@ -100,6 +104,15 @@ private enum CameraDockReturnSurface {
       current = candidate.nextResponder
     }
     return true
+  }
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown || event.type == .leftMouseDown { controller?.recordInteraction() }
+    super.sendEvent(event)
+  }
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    let accepted = super.makeFirstResponder(responder)
+    if accepted { controller?.recordInteraction() }
+    return accepted
   }
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     if event.modifierFlags.contains(.command),
@@ -336,7 +349,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   private var disconnectedDisplayPreference: DisplayPreference?
   private var cameraDockPreferenceCatalog = CameraDockPreferenceCatalog()
   private var cameraDockReturnSurface: CameraDockReturnSurface?
-  private var cameraDockFirstUseAcknowledgedInProcess = false
+  private var cameraDockShareAcknowledged = false
+  var confirmPresentation: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
   var displayProvider: () -> [DisplayDescriptor] = { DisplayDescriptor.all() }
   var pendingPlay: Bool {
     get { session.deferredStart == .play }
@@ -414,6 +428,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.countdown = UserDefaults.standard.integer(forKey: "countdown")
     if ![0, 3, 5, 10].contains(state.countdown) { state.countdown = 0 }
     state.hideControls = UserDefaults.standard.bool(forKey: "hideControls")
+    state.onShowControls = { [weak self] in self?.restoreChrome() }
     if let value = UserDefaults.standard.object(forKey: "floatingOpacity") as? Double {
       state.floatingOpacity = min(1, max(0.3, value))
     }
@@ -735,12 +750,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     endCalibration()
     pendingVoiceRequest = nil
     voiceCoordinator?.stop()
-    // Stop Take never revives the surface or play state the Dock replaced, but Preview
-    // must come back at the logical size it had before the Dock, not the Dock strip's.
-    cameraDockReturnSurface =
-      cameraDock == nil
-      ? nil
-      : .preview(cameraDockReturnSurface?.logicalSize ?? session.logicalSize, wasRunning: false)
     hideOutput()
     panel?.close()
     panel = nil
@@ -748,7 +757,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     pendingResume = false
     pendingAnchor = nil
     state.cameraDockReady = false
-    state.cameraDockFirstUseCalloutVisible = false
     pendingTimedDuration = nil
     timerCreatedTake = false
     state.timingError = nil
@@ -1060,6 +1068,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     state.voiceActive = coordinator.isActive
     state.voiceSuspended = coordinator.isSuspended
     state.voiceMessage = voiceMessage(for: coordinator.state)
+    panel?.showMicrophoneStatus(state.voiceState.microphoneLabel != nil)
+    if state.voiceState.microphoneLabel != nil { restoreChrome() }
   }
   private func voiceMessage(for state: VoiceFollowUIState) -> String {
     switch state {
@@ -1080,8 +1090,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     case .listening: "Listening · audio is not recorded"
     case .holding(let reason): reason
     case .commandPaused:
-      "Paused · say ‘CueGlass, resume’ or ‘Prompter, resume’ · microphone active for commands"
-    case .suspended(let reason): "Following paused · \(reason) · microphone closed"
+      "Say “CueGlass, resume” or “Prompter, resume” to continue."
+    case .suspended(let reason): "Following paused · \(reason)"
     case .failed(let message): message
     }
   }
@@ -1282,13 +1292,16 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       button.setAccessibilityLabel(state.action.rawValue)
     }
     refreshStatus()
+    if mustShowControls { restoreChrome() }
     // The window subtitle is operator-facing: a local-only build is simply "On This Mac".
     state.cloud = containerID.isEmpty ? "On This Mac" : script.cloudStatus.rawValue
     preview.reflection.viewport.driver?.authoritative = output == nil && floating == nil
     preview.reflection.viewport.driver?.update()
     output?.reflection.viewport.driver?.update()
     floating?.reflection.viewport.driver?.update()
-    floating?.window?.ignoresMouseEvents = state.clickThrough && session.state == .running
+    state.dockLive = cameraDock != nil
+    floating?.window?.ignoresMouseEvents =
+      cameraDock == nil && state.clickThrough && session.state == .running
     state.speed = min(
       state.maximum,
       session.state == .idle ? script.model.preferredSpeedLinesPerMinute : session.preferredLPM)
@@ -1458,14 +1471,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       state.status = "Saved display not connected — choose a display"
       return
     }
-    if display.screen == window?.screen {
-      let alert = NSAlert()
-      alert.messageText = "Present on the operator screen?"
-      alert.informativeText = Self.presentOnOperatorScreenNotice
-      alert.addButton(withTitle: "Present")
-      alert.addButton(withTitle: "Cancel")
-      guard confirm(alert) == .alertFirstButtonReturn else { return }
-    }
+    guard confirmOperatorScreen(display, confirm: confirm) else { return }
     // Confirmation can run a nested event loop during a display disconnect.
     guard
       let display = displayProvider().first(where: {
@@ -1492,7 +1498,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       output?.close()
       cameraDockReturnSurface = nil
       state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
       let dockWasLive = cameraDock != nil
       floating?.onClose = nil
       floating?.close()
@@ -1519,54 +1524,104 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       if state.calibrating { refresh() } else { showControls() }
     }
   }
+  private func confirmOperatorScreen(
+    _ display: DisplayDescriptor, confirm: (NSAlert) -> NSApplication.ModalResponse
+  ) -> Bool {
+    guard display.screen == window?.screen else { return true }
+    let alert = NSAlert()
+    alert.messageText = "Present on the operator screen?"
+    alert.informativeText = Self.presentOnOperatorScreenNotice
+    alert.addButton(withTitle: "Present")
+    alert.addButton(withTitle: "Cancel")
+    return confirm(alert) == .alertFirstButtonReturn
+  }
+
+  var returnFromDockTitle: String? {
+    guard cameraDock != nil, let destination = cameraDockReturnSurface else { return nil }
+    let name: String
+    switch destination {
+    case .preview: name = "Local Preview"
+    case .floating: name = "Floating Window"
+    case .output(_, let preference, _, _): name = preference?.name ?? "Previous Display"
+    }
+    return "Return to \(name)" + (destination.wasRunning ? " and Resume" : " Paused")
+  }
+
   func hideOutput() {
     endCalibration()
-    if let cameraDock {
-      let destination =
-        cameraDockReturnSurface ?? .preview(session.logicalSize, wasRunning: false)
-      pendingAnchor = cameraDock.reflection.viewport.captureAnchor() ?? pendingAnchor
-      cameraDockReturnSurface = nil
-      cameraDock.onClose = nil
-      cameraDock.close()
-      floating = nil
-      refreshCameraDockPreferencesForTarget()
-      state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
-      perform {
-        try session.pause()
-        preservePreparationAnchor()
-        pendingPlay = false
-        pendingResume = destination.wasRunning
-      }
-      switch destination {
-      case .floating(_, _):
-        showFloating()
-      case .output(let displayKey, let size, _):
-        // The return display was closed with Output when the Dock opened, so display loss
-        // no longer tracked it. If it is gone, Preview takes the saved size and anchor.
-        let message = Self.presentDisplayDisconnectedRetained
-        guard displayProvider().contains(where: { $0.selectionKey == displayKey }) else {
-          pendingResume = false
-          returnToPreview(size: size)
-          setPersistentStatus(message)
-          return
-        }
-        selectDisplay(displayKey)
-        showOutput(confirm: { _ in .alertFirstButtonReturn })
-        if output == nil {
-          pendingResume = false
-          returnToPreview(size: size)
-          setPersistentStatus(message)
-        }
-      case .preview(let size, _):
-        returnToPreview(size: size)
-      }
+    if cameraDock != nil {
+      leaveCameraDock(
+        for: .preview(
+          cameraDockReturnSurface?.logicalSize ?? session.logicalSize, wasRunning: false))
       return
     }
     output?.close()
     floating?.close()
     floating = nil
     refresh()
+  }
+
+  @objc func returnFromCameraDock() {
+    guard let dock = cameraDock, let destination = cameraDockReturnSurface else { return }
+    if case .output(let key, let preference, let size, _) = destination {
+      let fallback = CameraDockReturnSurface.preview(size, wasRunning: false)
+      guard
+        let display = displayProvider().first(where: {
+          $0.selectionKey == key && $0.preference == preference
+        })
+      else {
+        leaveCameraDock(for: fallback)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+        return
+      }
+      guard confirmOperatorScreen(display, confirm: confirmPresentation), cameraDock === dock else {
+        return
+      }
+      guard
+        displayProvider().contains(where: {
+          $0.id == display.id && $0.preference == preference && $0.screen === display.screen
+        })
+      else {
+        leaveCameraDock(for: fallback)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+        return
+      }
+    }
+    leaveCameraDock(for: destination)
+  }
+
+  private func leaveCameraDock(for destination: CameraDockReturnSurface) {
+    guard let cameraDock else { return }
+    preservePreparationAnchor()
+    cameraDockReturnSurface = nil
+    cameraDock.onClose = nil
+    cameraDock.close()
+    floating = nil
+    refreshCameraDockPreferencesForTarget()
+    state.cameraDockReady = false
+    perform {
+      try session.pause()
+      pendingPlay = false
+      pendingResume = destination.wasRunning
+    }
+    switch destination {
+    case .floating:
+      showFloating()
+    case .output(let displayKey, let preference, let size, _):
+      // The explicit return already confirmed coverage of this exact display.
+      if displayProvider().contains(where: {
+        $0.selectionKey == displayKey && $0.preference == preference
+      }) {
+        presentOnDisplay(displayKey, confirm: { _ in .alertFirstButtonReturn })
+      }
+      if output == nil {
+        pendingResume = false
+        returnToPreview(size: size)
+        setPersistentStatus(Self.presentDisplayDisconnectedRetained)
+      }
+    case .preview(let size, _):
+      returnToPreview(size: size)
+    }
   }
   private func returnToPreview(size: CGSize) {
     perform {
@@ -1629,7 +1684,6 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       refreshCameraDockPreferencesForTarget()
       session.logicalSize = restoredSize
       state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
       refresh()
       state.status = "Camera Dock display disconnected — position retained"
       return
@@ -1827,8 +1881,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
 
 extension OperatorWindowController {
   func execute(_ command: PlaybackCommand) {
-    lastPointerTime = session.clock()
-    restoreChrome()
+    recordInteraction()
     switch command {
     case .toggle: toggle()
     case .faster: adjustSpeed(state.fineStep)
@@ -1866,15 +1919,16 @@ extension OperatorWindowController {
   }
   func showControls() {
     if panel == nil { panel = ControlPanelController(controller: self) }
+    panel?.showMicrophoneStatus(state.voiceState.microphoneLabel != nil)
     panel?.placeSafely()
     refresh()
   }
 
-  static let cameraDockExplainerSeenKey = "cameraDockExplainerSeen"
+  static let cameraDockExplainerSeenKey = "cameraDockShareAcknowledged"
   static let cameraDockExplainer =
-    "Camera Dock is a black island anchored to the top of the display around the camera housing: the MacBook notch, or an emulated housing on displays without one. The prompt text stays below the housing band, with the Dock controls beside the housing. Turn the island off for a plain tray below the menu bar. The prompt may be visible in screen recordings and full-display shares. CueGlass does not access the camera or microphone for Camera Dock."
+    "Camera Dock is anchored to the top of the display. The prompt stays below the housing band. Turn off the notch island for a plain tray. The prompt may be visible in screen recordings and full-display shares. Camera Dock does not access the camera or microphone."
   static let cameraDockCaptureDisclosure =
-    "The prompt may appear in screen recordings and full-display shares."
+    "This prompt may appear in full-screen shares and recordings."
 
   var cameraDockMenuTitle: String {
     cameraDockMenuTitle(for: displayProvider())
@@ -1889,16 +1943,7 @@ extension OperatorWindowController {
 
   func selectPresentationSurface(_ surface: String) {
     switch surface {
-    case "preview":
-      if cameraDock != nil {
-        let wasRunning = cameraDockReturnSurface?.wasRunning ?? false
-        cameraDockReturnSurface = .preview(
-          cameraDockReturnSurface?.logicalSize ?? session.logicalSize,
-          wasRunning: wasRunning)
-        hideOutput()
-      } else if output != nil || floating != nil {
-        hideOutput()
-      }
+    case "preview": hideOutput()
     case "output": showOutput()
     case "floating": showFloating()
     case "cameraDock":
@@ -1958,13 +2003,22 @@ extension OperatorWindowController {
       ? cameraDockPlacementMap : nil
   }
 
-  func acknowledgeCameraDockExplainer() {
-    cameraDockFirstUseAcknowledgedInProcess = true
-    state.cameraDockFirstUseCalloutVisible = false
-    guard ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" else { return }
-    UserDefaults.standard.set(true, forKey: Self.cameraDockExplainerSeenKey)
+  private func confirmCameraDock(on display: DisplayDescriptor) -> Bool {
+    let ephemeral = ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] == "1"
+    if cameraDockShareAcknowledged
+      || (!ephemeral && UserDefaults.standard.bool(forKey: Self.cameraDockExplainerSeenKey))
+    {
+      return true
+    }
+    let alert = NSAlert()
+    alert.messageText = "Open Camera Dock on \(display.preference.name)?"
+    alert.informativeText =
+      Self.cameraDockCaptureDisclosure
+      + "\n\nRehearse in Local Preview to keep the prompt in this window. Camera Dock opens paused and doesn’t use the camera or microphone."
+    alert.addButton(withTitle: "Open Camera Dock")
+    alert.addButton(withTitle: "Cancel")
+    return confirmPresentation(alert) == .alertFirstButtonReturn
   }
-
   func showCameraDock() {
     guard cameraDock == nil, canBeginTake() else { return }
     perform {
@@ -1984,6 +2038,15 @@ extension OperatorWindowController {
         return
       }
 
+      guard confirmCameraDock(on: display) else { return }
+      guard let current = cameraDockTarget(in: displayProvider()),
+        current.id == display.id, current.preference == display.preference,
+        current.screen === display.screen,
+        current.cameraDockParameters == display.cameraDockParameters
+      else {
+        setPersistentStatus("The display changed. Choose a display and open Camera Dock again.")
+        return
+      }
       try claimAndPrepare()
       state.cameraDockWidth = preferences.width
       state.cameraDockLineCount = preferences.lineCount
@@ -1995,7 +2058,9 @@ extension OperatorWindowController {
       // destination, which Output has not moved to and the operator has not confirmed.
       let previous: CameraDockReturnSurface =
         if let output {
-          .output(String(output.displayID), session.logicalSize, wasRunning: running)
+          .output(
+            String(output.displayID), displays.first { $0.id == output.displayID }?.preference,
+            session.logicalSize, wasRunning: running)
         } else if floating != nil {
           .floating(session.logicalSize, wasRunning: running)
         } else {
@@ -2013,10 +2078,10 @@ extension OperatorWindowController {
       floating = next
       cameraDockReturnSurface = previous
       state.cameraDockReady = true
-      let ephemeral = ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] == "1"
-      state.cameraDockFirstUseCalloutVisible =
-        !cameraDockFirstUseAcknowledgedInProcess
-        && (ephemeral || !UserDefaults.standard.bool(forKey: Self.cameraDockExplainerSeenKey))
+      cameraDockShareAcknowledged = true
+      if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
+        UserDefaults.standard.set(true, forKey: Self.cameraDockExplainerSeenKey)
+      }
       session.logicalSize = next.viewportSize
       next.reflection.viewport.driver = DisplayLinkDriver(
         viewport: next.reflection.viewport, session: session)
@@ -2034,7 +2099,6 @@ extension OperatorWindowController {
         self.refreshCameraDockPreferencesForTarget()
         self.session.logicalSize = restoredSize
         self.state.cameraDockReady = false
-        self.state.cameraDockFirstUseCalloutVisible = false
         self.render()
         self.refresh()
       }
@@ -2055,7 +2119,6 @@ extension OperatorWindowController {
       let next = FloatingPrompterWindowController(screen: screen, controller: self)
       cameraDockReturnSurface = nil
       state.cameraDockReady = false
-      state.cameraDockFirstUseCalloutVisible = false
       let running = !session.voiceSessionActive && (session.state == .running || pendingResume)
       try session.pause()
       preservePreparationAnchor()
@@ -2168,8 +2231,8 @@ extension OperatorWindowController {
       inks.map {
         Contrast.worst(
           text: $0, background: state.style.backgroundRGBA,
-          windowAlpha: cameraDock == nil ? state.floatingOpacity : 1,
-          panelAlpha: state.style.textPanelOpacity)
+          windowAlpha: floating != nil && cameraDock == nil ? state.floatingOpacity : 1,
+          panelAlpha: floating == nil ? 1 : state.style.textPanelOpacity)
       }.min() ?? 1
     state.contrastWarning =
       ratio < 4.5
@@ -2347,7 +2410,6 @@ extension OperatorWindowController {
     refreshCameraDockPreferencesForTarget()
     session.logicalSize = restoredSize
     state.cameraDockReady = false
-    state.cameraDockFirstUseCalloutVisible = false
     refresh()
     setPersistentStatus(message)
   }
@@ -2417,28 +2479,38 @@ extension OperatorWindowController {
       restoreChrome()
     }
     lastPointer = point
-    if state.hideControls, session.state == .running, session.clock() - lastPointerTime >= 2 {
-      let alpha = 0.08
-      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        transportChrome.alphaValue = alpha
-        panel?.window?.alphaValue = alpha
-      } else {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.2
-          transportChrome.animator().alphaValue = alpha
-          panel?.window?.animator().alphaValue = alpha
-        }
-      }
-      window?.toolbar?.isVisible = false
-      for item in window?.toolbar?.items ?? [] { item.view?.alphaValue = alpha }
+    if mustShowControls || session.clock() - lastPointerTime < 2 {
+      restoreChrome()
+    } else {
+      setSecondaryControlsHidden(true)
     }
   }
-  func restoreChrome() {
-    window?.toolbar?.isVisible = true
-    transportChrome.alphaValue = 1
-    panel?.window?.alphaValue = 1
-    for item in window?.toolbar?.items ?? [] { item.view?.alphaValue = 1 }
+
+  private var mustShowControls: Bool {
+    !state.hideControls || session.state != .running || state.pending || state.hasNotice
+      || state.voiceState.microphoneLabel != nil || state.calibrating
+      || !state.contrastWarning.isEmpty || state.timingError != nil
+      || (window?.isKeyWindow == true && window?.firstResponder !== preview
+        && window?.firstResponder !== window)
   }
+
+  func recordInteraction() {
+    lastPointerTime = session.clock()
+    restoreChrome()
+  }
+
+  private func setSecondaryControlsHidden(_ hidden: Bool) {
+    guard state.secondaryControlsHidden != hidden else { return }
+    state.secondaryControlsHidden = hidden
+    // Keep Pause, Present, the explicit Controls panel and every notice usable. Changing
+    // toolbar visibility changes the content geometry and can move the prompt on screen.
+    let transport = window?.toolbar?.items.first { $0.itemIdentifier.rawValue == "transport" }
+    for case let button as ActionButton in (transport?.view as? NSStackView)?.arrangedSubviews ?? []
+    where button.playbackCommand != .toggle {
+      button.alphaValue = hidden ? 0 : 1
+    }
+  }
+  func restoreChrome() { setSecondaryControlsHidden(false) }
   @objc func editorUndoChanged(_ notification: Notification) {
     script.updateChangeCount(
       notification.name == .NSUndoManagerDidUndoChange ? .changeUndone : .changeRedone)
@@ -2684,6 +2756,12 @@ extension OperatorWindowController {
       title: cameraDockMenuTitle, action: #selector(cameraDockAction), keyEquivalent: "")
     cameraDock.target = self
     menu.addItem(cameraDock)
+    if let title = returnFromDockTitle {
+      let item = NSMenuItem(
+        title: title, action: #selector(returnFromCameraDock), keyEquivalent: "")
+      item.target = self
+      menu.addItem(item)
+    }
     let stop = NSMenuItem(
       title: "Stop Presenting (Esc)", action: #selector(stopPresenting), keyEquivalent: "")
     stop.target = self

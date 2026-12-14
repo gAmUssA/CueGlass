@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor final class ControlPanelController: NSWindowController {
   var transportButtons: [ActionButton] = []
+  private var microphoneRow: NSView?
   weak var playButton: NSButton?
   weak var operatorController: OperatorWindowController?
   init(controller: OperatorWindowController) {
@@ -69,6 +70,11 @@ import SwiftUI
       rootView: PanelPace(
         state: controller.state, readout: controller.readout, controller: controller))
     stack.addArrangedSubview(speed)
+    let microphone = NSHostingView(
+      rootView: MicrophoneStrip(state: controller.state, controller: controller))
+    microphone.isHidden = true
+    stack.addArrangedSubview(microphone)
+    microphoneRow = microphone
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: material.leadingAnchor, constant: 10),
       stack.trailingAnchor.constraint(equalTo: material.trailingAnchor, constant: -10),
@@ -78,6 +84,14 @@ import SwiftUI
     panel.contentView = material
   }
   required init?(coder: NSCoder) { fatalError("Use init(controller:)") }
+  func showMicrophoneStatus(_ show: Bool) {
+    guard let window, let microphoneRow, microphoneRow.isHidden == show else { return }
+    microphoneRow.isHidden = !show
+    window.setContentSize(CGSize(width: 600, height: show ? 146 : 116))
+    if let screen = window.screen {
+      window.setFrame(FrameClamp.clamp(window.frame, to: screen.visibleFrame), display: true)
+    }
+  }
   func placeSafely() {
     guard let controller = operatorController, let window else { return }
     if let dockScreen = controller.cameraDock?.window?.screen {

@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T13:18:45Z
+updated_at: 2026-12-14T13:25:09Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -21,3 +21,5 @@ User requested all findings in cueglass-noxv and a TestFlight build for hardware
 - [ ] Upload mac beta, verify processing, notes and testing availability.
 
 The owner authorized TestFlight distribution to Internal, Friends and Public Beta, matching build 6.
+
+B14–16, B21, B25 and B26. Added explicit, confirmed Dock return and a safe stop, pre-exposure disclosure, microphone indicators on both control surfaces and recoverable controls. Verified 116 native operator tests, 62 operator/voice tests, local window flags and simulated speech-state renders. Physical microphone behavior remains a hardware check.

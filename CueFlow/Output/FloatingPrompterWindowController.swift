@@ -5,6 +5,12 @@ import SwiftUI
 @MainActor final class PresentationPanel: NSPanel {
   weak var operatorController: OperatorWindowController?
   override var canBecomeKey: Bool { true }
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown || event.type == .leftMouseDown {
+      operatorController?.recordInteraction()
+    }
+    super.sendEvent(event)
+  }
   override func keyDown(with event: NSEvent) {
     if !CommandRouter.route(event, window: self, controller: operatorController) {
       super.keyDown(with: event)

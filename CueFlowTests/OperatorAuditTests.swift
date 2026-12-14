@@ -18,6 +18,7 @@ struct OperatorAuditTests {
       document: doc,
       voiceCapabilityOverride: .init(majorVersion: 14, speechTranscriberAvailable: false))
     doc.addWindowController(c)
+    c.confirmPresentation = { _ in .alertFirstButtonReturn }
     c.session.clock = { 0 }
     c.state.countdown = 0
     c.authoritative.driver = nil
@@ -405,5 +406,127 @@ extension OperatorAuditTests {
     c.turnOffTimedScrolling()
     #expect(c.session.timedDuration == nil)
     #expect(c.session.preferredLPM == c.script.model.preferredSpeedLinesPerMinute)
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func stoppingDockAlwaysLeavesPausedPreviewAndAnInteractiveDock() async throws {
+    let display = try #require(DisplayDescriptor.all().first)
+    for source in ["preview", "floating", "output"] {
+      for playing in [true, false] {
+        let c = makeOperator(String(repeating: "A line to read.\n", count: 18))
+        defer { c.close() }
+        c.state.clickThrough = true
+        c.selectDisplay(display.selectionKey)
+        if source == "output" {
+          c.showOutput(confirm: { _ in .alertFirstButtonReturn })
+        } else if source == "floating" {
+          c.showFloating()
+        }
+        c.authoritative.driver = nil
+        if c.session.state == .idle || playing { c.toggle() }
+        if !playing && c.session.state == .running { c.toggle() }
+        await settle(c)
+        c.seek(c.session.paragraphPositions[7])
+        let anchor = try #require(c.authoritative.captureAnchor())
+        let id = try #require(c.session.snapshot?.id)
+        if source == "floating" {
+          #expect(c.floating?.window?.ignoresMouseEvents == playing)
+        }
+        c.showCameraDock()
+        let dock = try #require(c.cameraDock)
+        dock.reflection.viewport.driver = nil
+        await settle(c)
+        c.toggle()
+        #expect(c.session.state == .running)
+        #expect(dock.window?.ignoresMouseEvents == false)
+        if source == "preview" {
+          c.execute(.exit)
+        } else if source == "output" {
+          let close = try #require(dock.root?.cameraDockControls?.closeButton)
+          close.performClick(nil)
+        } else {
+          c.stopPresenting()
+        }
+        await settle(c)
+        #expect(c.selectedPresentationSurface == "preview")
+        #expect(c.session.state == .paused && !c.pendingResume && !c.pendingPlay)
+        #expect(c.session.snapshot?.id == id)
+        #expect(c.authoritative.captureAnchor()?.utf16Offset == anchor.utf16Offset)
+        #expect(!c.editor.isEditable)
+        c.stop()
+      }
+    }
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func cancelingExplicitReturnLeavesDockIntact() async throws {
+    let c = makeOperator()
+    defer { c.close() }
+    let display = try #require(DisplayDescriptor.all().first { $0.screen === c.window?.screen })
+    c.selectDisplay(display.selectionKey)
+    c.showOutput(confirm: { _ in .alertFirstButtonReturn })
+    c.authoritative.driver = nil
+    c.toggle()
+    c.showCameraDock()
+    let dock = try #require(c.cameraDock)
+    dock.reflection.viewport.driver = nil
+    await settle(c)
+    var confirmations = 0
+    c.confirmPresentation = { _ in
+      confirmations += 1
+      return .alertSecondButtonReturn
+    }
+    c.returnFromCameraDock()
+    #expect(confirmations == 1 && c.cameraDock === dock)
+    #expect(c.output == nil && c.session.state == .paused)
+    #expect(c.returnFromDockTitle?.contains(display.preference.name) == true)
+  }
+
+  @Test func criticalInformationSurvivesIdleControlsAndStationaryPointer() throws {
+    let c = makeOperator()
+    defer { c.close() }
+    // An opaque local preview must not inherit a transparent Floating preference.
+    c.state.floatingOpacity = 0.3
+    c.state.hideControls = true
+    c.toggle()
+    c.showControls()
+    let w = try #require(c.window)
+    let panel = try #require(c.panel?.window)
+    c.lastPointer = NSEvent.mouseLocation
+    c.lastPointerTime = -3
+    c.progressTick()
+    #expect(c.state.contrastWarning.isEmpty)
+    #expect(c.state.secondaryControlsHidden)
+    _ = w.makeFirstResponder(c.editor)
+    #expect(!c.state.secondaryControlsHidden)
+    c.focusPreview()
+    c.lastPointerTime = -3
+    c.progressTick()
+    #expect(c.state.secondaryControlsHidden)
+    #expect(w.toolbar?.isVisible == true)
+    #expect(panel.alphaValue == 1)
+    #expect(c.transportChrome.alphaValue == 1)
+    c.state.hideControls = false
+    #expect(!c.state.secondaryControlsHidden)
+    c.progressTick()
+    #expect(panel.alphaValue == 1 && w.toolbar?.isVisible == true)
+    c.state.hideControls = true
+    c.session.message = "Please check the script"
+    c.refresh()
+    c.lastPointerTime = -4
+    c.progressTick()
+    #expect(c.state.hasNotice && c.transportChrome.alphaValue == 1)
+    #expect(!c.state.secondaryControlsHidden)
+  }
+
+  @Test func microphoneStatusIsExplicitBeforeAnyInstructions() {
+    #expect(VoiceFollowUIState.commandPaused.microphoneLabel == "Mic on · Commands only")
+    #expect(VoiceFollowUIState.suspended("Navigation").microphoneLabel == "Mic off")
+    #expect(VoiceFollowUIState.listening.microphoneLabel == "Mic on · Listening")
+    #expect(VoiceFollowUIState.holding("Awaiting speech").microphoneLabel == "Mic on · Holding")
+    #expect(VoiceFollowUIState.ready.microphoneLabel == nil)
+    #expect(VoiceFollowUIState.microphoneDenied.microphoneLabel == nil)
   }
 }
