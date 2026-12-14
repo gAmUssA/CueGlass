@@ -22,6 +22,7 @@
 		737FACBBE59D12FA285541DF /* DocumentStorageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914D5D46411C3661C5DB6015 /* DocumentStorageService.swift */; };
 		786CA3F6199B63A602380BCE /* AudioInputDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBB1DD0606F54EDCC3F9CDF1 /* AudioInputDevices.swift */; };
 		7A8073DFC3464CCFAFA156F9 /* PresentationFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E59D28065A1EC8A518D087C /* PresentationFont.swift */; };
+		7B2245D008D74336183F9747 /* OperatorSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8731E2C657C9FB85319FF7DD /* OperatorSettings.swift */; };
 		7D7E3B5BF8971BFE5BC0CFB9 /* CueGlass.icon in Resources */ = {isa = PBXBuildFile; fileRef = 8C3DC660FC600F99391B73D1 /* CueGlass.icon */; };
 		87814ECFB992B28BBB6848E9 /* VoiceCaptureRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEFCD1AEE105355944D163EC /* VoiceCaptureRouter.swift */; };
 		98646A8E601A89B88BA6EA54 /* PlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA806692FFD5885EB30FF35C /* PlaybackSession.swift */; };
@@ -65,6 +66,7 @@
 		5F5BF751BC3355979A5962EB /* Local.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig; sourceTree = "<group>"; };
 		65E97DF94BB53EBAE2B181D4 /* FloatingPrompterWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPrompterWindowController.swift; sourceTree = "<group>"; };
 		6E59D28065A1EC8A518D087C /* PresentationFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationFont.swift; sourceTree = "<group>"; };
+		8731E2C657C9FB85319FF7DD /* OperatorSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperatorSettings.swift; sourceTree = "<group>"; };
 		8C3DC660FC600F99391B73D1 /* CueGlass.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = CueGlass.icon; sourceTree = "<group>"; };
 		8EC426B8498EC079B13E6588 /* OperatorFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperatorFeatureTests.swift; sourceTree = "<group>"; };
 		914D5D46411C3661C5DB6015 /* DocumentStorageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentStorageService.swift; sourceTree = "<group>"; };
@@ -167,6 +169,7 @@
 			children = (
 				E203A73B8791176DFFD9E89B /* AppDelegate.swift */,
 				C27F804C248326C3E21AB38F /* main.swift */,
+				8731E2C657C9FB85319FF7DD /* OperatorSettings.swift */,
 			);
 			path = Application;
 			sourceTree = "<group>";
@@ -370,6 +373,7 @@
 				F19343DC6229C8218BB0A154 /* FloatingPrompterWindowController.swift in Sources */,
 				2A2C4DDEF6E0E82126AF5738 /* NativeStudio.swift in Sources */,
 				599C85F894BDD921616C2656 /* OperatorControls.swift in Sources */,
+				7B2245D008D74336183F9747 /* OperatorSettings.swift in Sources */,
 				55ABDC67343D25B772455596 /* OperatorWindowController.swift in Sources */,
 				F81C082342E0653C5172F6A3 /* OutputWindowController.swift in Sources */,
 				98646A8E601A89B88BA6EA54 /* PlaybackSession.swift in Sources */,

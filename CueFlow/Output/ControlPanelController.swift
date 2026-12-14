@@ -2,6 +2,20 @@ import AppKit
 import CueFlowCore
 import SwiftUI
 
+/// Start on the panel itself so Page Down, arrows and clickers are ready. Tab then
+/// moves to each transport button or the pace slider for native keyboard operation.
+@MainActor private final class ControlsBackground: NSVisualEffectView {
+  override var acceptsFirstResponder: Bool { true }
+  override func keyDown(with event: NSEvent) {
+    guard let window = window as? PresentationPanel,
+      CommandRouter.route(event, window: window, controller: window.operatorController)
+    else {
+      super.keyDown(with: event)
+      return
+    }
+  }
+}
+
 @MainActor final class ControlPanelController: NSWindowController {
   var transportButtons: [ActionButton] = []
   private var microphoneRow: NSView?
@@ -20,7 +34,7 @@ import SwiftUI
     panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
     panel.isReleasedWhenClosed = false
     panel.becomesKeyOnlyIfNeeded = false
-    let material = NSVisualEffectView()
+    let material = ControlsBackground()
     material.appearance = NSAppearance(named: .darkAqua)
     material.material = .hudWindow
     material.blendingMode = .behindWindow
@@ -37,14 +51,8 @@ import SwiftUI
     material.addSubview(stack)
     let row = NSStackView()
     row.spacing = 5
-    for (symbol, label, command) in [
-      ("backward.end.fill", "Restart · Home", PlaybackCommand.restart),
-      ("chevron.up", "Previous paragraph · Page Up", .previousParagraph),
-      ("play.fill", "Play or pause · Space", .toggle),
-      ("chevron.down", "Next paragraph · Page Down", .nextParagraph),
-      ("arrow.up.arrow.down", "Reverse direction · R", .reverse),
-    ] {
-      let button = ActionButton(symbol: symbol, label: label) { [weak controller] in
+    for command in PlaybackCommand.transportButtons {
+      let button = ActionButton(symbol: command.symbol, label: command.title) { [weak controller] in
         controller?.execute(command)
       }
       button.playbackCommand = command
@@ -82,6 +90,8 @@ import SwiftUI
       stack.bottomAnchor.constraint(lessThanOrEqualTo: material.bottomAnchor, constant: -8),
     ])
     panel.contentView = material
+    panel.initialFirstResponder = material
+    panel.makeFirstResponder(material)
   }
   required init?(coder: NSCoder) { fatalError("Use init(controller:)") }
   func showMicrophoneStatus(_ show: Bool) {
@@ -128,18 +138,18 @@ struct PanelTimer: View {
 struct PanelPace: View {
   @ObservedObject var state: OperatorState
   @ObservedObject var readout: TakeReadout
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
   var body: some View {
     HStack(spacing: 6) {
       HStack(spacing: 6) {
         ForEach([0, 1], id: \.self) { index in
           let step = index == 0 ? -state.jumpStep : -state.fineStep
-          Button("\(Int(step))") { controller.adjustSpeed(step) }.buttonStyle(.bordered)
+          Button("\(Int(step))") { controller?.adjustSpeed(step) }.buttonStyle(.bordered)
             .focusable(false).frame(minWidth: 30, minHeight: 26).monospacedDigit()
         }
         // The pace slider is the control the operator reaches for mid-take; give it the room.
         Slider(
-          value: Binding(get: { state.speed }, set: { controller.setSpeed($0) }),
+          value: Binding(get: { state.speed }, set: { controller?.setSpeed($0) }),
           in: 2...state.maximum
         )
         .controlSize(.large).frame(minWidth: 200, maxWidth: .infinity)
@@ -147,7 +157,7 @@ struct PanelPace: View {
         .focusable(false)
         ForEach([0, 1], id: \.self) { index in
           let step = index == 0 ? state.fineStep : state.jumpStep
-          Button("+\(Int(step))") { controller.adjustSpeed(step) }.buttonStyle(.bordered)
+          Button("+\(Int(step))") { controller?.adjustSpeed(step) }.buttonStyle(.bordered)
             .focusable(false).frame(minWidth: 30, minHeight: 26).monospacedDigit()
         }
       }

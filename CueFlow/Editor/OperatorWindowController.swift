@@ -43,6 +43,8 @@ struct VoiceFollowPlatformCapability: Equatable {
   @Published var calibrating = false
   @Published var selectedDisplay = ""
   @Published var displays: [String] = []
+  @Published var inspectorTab = UserDefaults.standard.string(forKey: "inspectorTab") ?? "text"
+  @Published var liveDestination: String?
   @Published var empty = true
   @Published var canInsertSample = true
   @Published var wordCount = 0
@@ -96,8 +98,11 @@ private enum CameraDockReturnSurface {
   static func acceptsTransport(_ responder: NSResponder?) -> Bool {
     var current = responder
     while let candidate = current {
+      if candidate is ActionButton { return true }
       if candidate is NSText || candidate is NSControl
-        || candidate is NSHostingView<OperatorControls>
+        || candidate is NSHostingView<OperatorControls> || candidate is NSHostingView<StageFooter>
+        || candidate is NSHostingView<PanelPace> || candidate is NSHostingView<ScriptTools>
+        || candidate is NSHostingView<MicrophoneStrip>
       {
         return false
       }
@@ -115,6 +120,7 @@ private enum CameraDockReturnSurface {
     return accepted
   }
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if controller?.handleTourKey(event) == true { return true }
     if event.modifierFlags.contains(.command),
       CommandRouter.route(event, window: self, controller: controller)
     {
@@ -338,6 +344,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     tour.start(force: false)
   }
   @objc func welcomeTourAction() { tour.start(force: true) }
+  func handleTourKey(_ event: NSEvent) -> Bool { tourStorage?.handleKey(event) == true }
   var previewAspectConstraint: NSLayoutConstraint?
   let previewCaption = NSTextField(labelWithString: "Present preview · Local 1280 × 720")
   lazy var editorBanner = NSHostingView(rootView: EditorTakeBanner(controller: self))
@@ -427,18 +434,15 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     session.configuredMax = state.maximum
     state.countdown = UserDefaults.standard.integer(forKey: "countdown")
     if ![0, 3, 5, 10].contains(state.countdown) { state.countdown = 0 }
-    state.hideControls = UserDefaults.standard.bool(forKey: "hideControls")
+    loadOperatorPreferences()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(loadOperatorPreferences),
+      name: OperatorPreferences.didChange, object: nil)
     state.onShowControls = { [weak self] in self?.restoreChrome() }
     if let value = UserDefaults.standard.object(forKey: "floatingOpacity") as? Double {
       state.floatingOpacity = min(1, max(0.3, value))
     }
     state.clickThrough = UserDefaults.standard.bool(forKey: "clickThrough")
-    if let v = UserDefaults.standard.object(forKey: "fineStep") as? Double, v.isFinite {
-      state.fineStep = min(10, max(1, v))
-    }
-    if let v = UserDefaults.standard.object(forKey: "jumpStep") as? Double, v.isFinite {
-      state.jumpStep = min(60, max(1, v))
-    }
     if UserDefaults.standard.object(forKey: "overFullScreen") != nil {
       state.overFullScreen = UserDefaults.standard.bool(forKey: "overFullScreen")
     }
@@ -641,6 +645,8 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       self, selector: #selector(editorUndoGroupClosed(_:)),
       name: Notification.Name.NSUndoManagerDidCloseUndoGroup, object: editor.undoManager)
     CommandRouter.load()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(shortcutsChanged), name: CommandRouter.didChange, object: nil)
     refreshScreens()
     refreshCameraDockPreferencesForTarget()
     render()
@@ -1262,6 +1268,16 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       updateEditorParagraph()
     }
   }
+  @objc private func loadOperatorPreferences() {
+    let preferences = OperatorPreferences.shared
+    state.fineStep = preferences.fineStep
+    state.jumpStep = preferences.jumpStep
+    state.hideControls = preferences.hideControls
+  }
+  @objc private func shortcutsChanged() {
+    refresh()
+    tourStorage?.refreshHints()
+  }
   func refresh() {
     syncVoiceState()
     state.active = session.state != .idle
@@ -1300,6 +1316,19 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
     output?.reflection.viewport.driver?.update()
     floating?.reflection.viewport.driver?.update()
     state.dockLive = cameraDock != nil
+    let previousDestination = state.liveDestination
+    state.liveDestination =
+      output != nil
+      ? output?.window?.screen?.localizedName ?? "Display"
+      : cameraDock != nil
+        ? "Camera Dock"
+        : floating != nil ? "Floating Window" : nil
+    if previousDestination != state.liveDestination,
+      let menu = NSApp.mainMenu?.item(withTitle: "Present")?.submenu
+    {
+      menu.delegate?.menuNeedsUpdate?(menu)
+    }
+    updatePreviewCaption()
     floating?.window?.ignoresMouseEvents =
       cameraDock == nil && state.clickThrough && session.state == .running
     state.speed = min(
@@ -1331,10 +1360,16 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
       } ?? []
     for button in toolbarButtons + (panel?.transportButtons ?? []) {
       if let command = button.playbackCommand {
-        button.toolTip =
-          (command == .toggle ? state.action.rawValue : command.title) + " · "
-          + CommandRouter.map.bindings.filter { $0.command == command }.map { $0.chord.label }
-          .joined(separator: " · ")
+        let help = CommandRouter.help(
+          for: command, action: command == .toggle ? state.action.rawValue : nil)
+        button.toolTip = help
+        switch command {
+        case .nextParagraph, .previousParagraph:
+          button.isEnabled = !state.measuringPreview && !session.paragraphPositions.isEmpty
+        case .restart, .reverse: button.isEnabled = !state.empty
+        default: button.isEnabled = true
+        }
+        button.setAccessibilityHelp(help)
       }
     }
     updateReadout()
@@ -1745,7 +1780,7 @@ final class OperatorWindowController: NSWindowController, NSWindowDelegate, NSTe
   }
   func displayName(_ key: String) -> String {
     guard
-      let d = DisplayDescriptor.all().first(where: {
+      let d = displayProvider().first(where: {
         $0.selectionKey == key
       })
     else { return "Disconnected" }
@@ -2540,6 +2575,9 @@ extension OperatorWindowController {
     else { return }
     script.updateChangeCount(.changeDone)
   }
+  var isInspectorVisible: Bool {
+    inspectorItem?.isCollapsed == false || inspectorPopover?.isShown == true
+  }
   @objc func toggleInspector() {
     guard let item = inspectorItem, let window else { return }
     if item.isCollapsed, window.frame.width < 1002, let screen = window.screen {
@@ -2688,14 +2726,8 @@ extension OperatorWindowController {
       item.label = "Playback"
       let row = NSStackView()
       row.spacing = 6
-      for (symbol, label, command) in [
-        ("backward.end.fill", "Restart · Home", PlaybackCommand.restart),
-        ("chevron.up", "Previous paragraph · Page Up", .previousParagraph),
-        ("play.fill", "Play or pause · Space", .toggle),
-        ("chevron.down", "Next paragraph · Page Down", .nextParagraph),
-        ("arrow.up.arrow.down", "Reverse direction · R", .reverse),
-      ] {
-        let button = ActionButton(symbol: symbol, label: label) { [weak self] in
+      for command in PlaybackCommand.transportButtons {
+        let button = ActionButton(symbol: command.symbol, label: command.title) { [weak self] in
           self?.execute(command)
         }
         button.playbackCommand = command
@@ -2740,37 +2772,72 @@ extension OperatorWindowController {
   }
   func presentationMenu() -> NSMenu {
     let menu = NSMenu(title: "Present")
-    for display in DisplayDescriptor.all() {
+    Self.populatePresentationMenu(menu, for: self)
+    return menu
+  }
+
+  /// The menu bar resolves the current script at invocation. Each toolbar belongs
+  /// to its own script, even if another document currently has keyboard focus.
+  static func populatePresentationMenu(
+    _ menu: NSMenu, for controller: OperatorWindowController?, delegate: AppDelegate? = nil
+  ) {
+    // Menu-bar equivalents also run while menus are closed. AppKit validates them
+    // against the current owner on each update. A toolbar already knows its owner.
+    menu.autoenablesItems = delegate != nil
+    menu.removeAllItems()
+    let displays = controller?.displayProvider() ?? []
+    let canStart =
+      controller?.session.snapshot != nil || controller?.script.hasReadableSource == true
+    let target: AnyObject? = delegate ?? (controller as AnyObject?)
+    let onDisplay = NSMenuItem(title: "On Display", action: nil, keyEquivalent: "")
+    let displayMenu = NSMenu(title: "On Display")
+    displayMenu.autoenablesItems = false
+    for display in displays {
       let item = NSMenuItem(
-        title: "Present on \(display.preference.name)", action: #selector(presentOnDisplay(_:)),
-        keyEquivalent: "")
-      item.target = self
+        title: controller?.displayName(display.selectionKey) ?? display.preference.name,
+        action: #selector(presentOnDisplay(_:)), keyEquivalent: "")
       item.representedObject = display.selectionKey
-      menu.addItem(item)
+      item.target = target
+      item.state = controller?.output?.displayID == display.id ? .on : .off
+      item.isEnabled = item.state != .on && (canStart || controller?.state.calibrating == true)
+      displayMenu.addItem(item)
     }
+    onDisplay.submenu = displayMenu
+    onDisplay.isEnabled = !displays.isEmpty && (canStart || controller?.state.calibrating == true)
+    menu.addItem(onDisplay)
     let floating = NSMenuItem(
-      title: "Floating Prompter", action: #selector(floatingAction), keyEquivalent: "")
-    floating.target = self
+      title: "Floating Window", action: #selector(floatingAction), keyEquivalent: "")
+    floating.target = target
+    floating.state = controller?.selectedPresentationSurface == "floating" ? .on : .off
+    floating.isEnabled = canStart && floating.state != .on
     menu.addItem(floating)
-    let cameraDock = NSMenuItem(
-      title: cameraDockMenuTitle, action: #selector(cameraDockAction), keyEquivalent: "")
-    cameraDock.target = self
-    menu.addItem(cameraDock)
-    if let title = returnFromDockTitle {
+    let dock = NSMenuItem(
+      title: "Camera Dock", action: #selector(cameraDockAction), keyEquivalent: "")
+    dock.target = target
+    dock.state = controller?.cameraDock == nil ? .off : .on
+    dock.isEnabled = canStart && dock.state != .on && !displays.isEmpty
+    if delegate != nil {
+      CommandRouter.applyShortcut(
+        CommandRouter.map.shortcuts(for: .cameraDock).first { $0.command }, to: dock)
+    }
+    menu.addItem(dock)
+    menu.addItem(.separator())
+    if let title = controller?.returnFromDockTitle {
       let item = NSMenuItem(
         title: title, action: #selector(returnFromCameraDock), keyEquivalent: "")
-      item.target = self
+      item.target = target
       menu.addItem(item)
     }
     let stop = NSMenuItem(
-      title: "Stop Presenting (Esc)", action: #selector(stopPresenting), keyEquivalent: "")
-    stop.target = self
+      title: "Stop Presenting", action: #selector(stopPresenting), keyEquivalent: "")
+    stop.target = target
+    stop.isEnabled = controller?.output != nil || controller?.floating != nil
+    stop.toolTip = "Return to a paused Local Preview (Escape)"
     menu.addItem(stop)
-    return menu
   }
   @objc func presentOnDisplay(_ sender: NSMenuItem) {
     guard let key = sender.representedObject as? String else { return }
-    presentOnDisplay(key)
+    presentOnDisplay(key, confirm: confirmPresentation)
   }
   @objc func floatingAction() { showFloating() }
   @objc func stopPresenting() { hideOutput() }

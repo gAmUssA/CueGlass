@@ -18,16 +18,84 @@ public struct KeyChord: Codable, Hashable, Sendable {
     self.control = control
   }
   public var label: String {
-    (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + key
+    let name: String =
+      switch key {
+      case "up": "↑"
+      case "down": "↓"
+      case "left": "←"
+      case "right": "→"
+      case "pageup": "Page Up"
+      case "pagedown": "Page Down"
+      case "space": "Space"
+      case ".": "Period"
+      case "escape": "Escape"
+      case "home": "Home"
+      case "end": "End"
+      default: key.uppercased()
+      }
+    return (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "")
+      + (command ? "⌘" : "") + name
+  }
+
+  public static let escape = KeyChord("escape")
+  public static let cameraDock = KeyChord("d", shift: true, command: true, control: true)
+
+  /// Keep common editing, accessibility, system and app commands available in every window.
+  public var reserved: Bool {
+    if key == "escape" || key == "tab" || key == "return" { return true }
+    if control && option { return true }
+    if key == "space" && (control || command) { return true }
+    if self == .cameraDock { return false }
+    if command {
+      if [
+        "q", "w", "s", "o", "n", "z", "x", "c", "v", "a", "p", "h", "m", ",", ".",
+        "b", "i", "t", "f", "g", "d", "e", "k", "l", "r", "u", "y", "?", "/", "\u{60}",
+        "=", "+", "-", "0", "[", "]", "left", "right", "up", "down", "home", "end",
+      ].contains(key) {
+        return true
+      }
+      if shift && ["3", "4", "5", "6"].contains(key) { return true }
+    }
+    return false
+  }
+
+  fileprivate var valid: Bool {
+    if ["space", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "escape"]
+      .contains(key)
+    {
+      return true
+    }
+    if key.hasPrefix("f"), let functionNumber = Int(key.dropFirst()),
+      (1...20).contains(functionNumber), key == "f\(functionNumber)"
+    {
+      return true
+    }
+    return key.count == 1 && key.utf8.count <= 32 && key == key.lowercased()
+      && !key.unicodeScalars.contains {
+        $0.properties.generalCategory == .privateUse
+          || CharacterSet.controlCharacters.contains($0) || $0.properties.isWhitespace
+      }
   }
 }
-public enum BindingError: Error { case conflict, reserved, invalid }
+public enum BindingError: Error, Equatable { case conflict, reserved, invalid }
+extension PlaybackCommand {
+  /// The menu can also be used with the editor focused. Bare clicker keys are preview-only.
+  public var menuShortcut: KeyChord? {
+    switch self {
+    case .toggle: .init("p", command: true, option: true)
+    case .faster: .init("up", command: true, option: true)
+    case .slower: .init("down", command: true, option: true)
+    case .restart: .init("r", command: true, option: true)
+    default: nil
+    }
+  }
+}
 public struct CommandMap: Codable, Sendable {
-  public struct Binding: Codable, Sendable {
+  public struct Binding: Codable, Sendable, Equatable {
     public let chord: KeyChord
     public let command: PlaybackCommand
   }
-  public var version = 1
+  public private(set) var version = 2
   public private(set) var bindings: [Binding]
   public init() {
     bindings = [
@@ -41,38 +109,63 @@ public struct CommandMap: Codable, Sendable {
       .init(chord: .init("pageup"), command: .previousParagraph),
       .init(chord: .init("left"), command: .previousParagraph),
       .init(chord: .init("home"), command: .restart),
-      .init(chord: .init("up", command: true), command: .restart),
       .init(chord: .init("r"), command: .reverse), .init(chord: .init("escape"), command: .exit),
-      .init(chord: .init("d", command: true, option: true), command: .cameraDock),
+      .init(chord: .cameraDock, command: .cameraDock),
     ]
   }
   public func command(for chord: KeyChord) -> PlaybackCommand? {
     bindings.first { $0.chord == chord }?.command
   }
-  public mutating func bind(_ chord: KeyChord, to command: PlaybackCommand) throws {
-    guard !(chord.key == "escape" && command != .exit) else { throw BindingError.reserved }
-    guard !chord.key.isEmpty, chord.key.count <= 32 else { throw BindingError.invalid }
-    guard
-      !(chord.command
-        && ["q", "w", "s", "o", "n", "z", "x", "c", "v", "a", "p", "h", "m", ","].contains(
-          chord.key))
-    else { throw BindingError.reserved }
-    guard !bindings.contains(where: { $0.chord == chord && $0.command != command }) else {
-      throw BindingError.conflict
-    }
-    bindings.removeAll { $0.command == command }
-    bindings.append(.init(chord: chord, command: command))
+  public func shortcuts(for command: PlaybackCommand) -> [KeyChord] {
+    bindings.compactMap { $0.command == command ? $0.chord : nil }
   }
+
+  public mutating func bind(
+    _ chord: KeyChord, to command: PlaybackCommand, replacing old: KeyChord? = nil
+  ) throws(BindingError) {
+    guard !chord.reserved, old != .escape else { throw BindingError.reserved }
+    guard chord.valid else { throw BindingError.invalid }
+    guard self.command(for: chord) == nil else { throw BindingError.conflict }
+    let binding = Binding(chord: chord, command: command)
+    if let old {
+      guard let i = bindings.firstIndex(where: { $0.command == command && $0.chord == old }) else {
+        throw BindingError.invalid
+      }
+      bindings[i] = binding
+    } else {
+      bindings.append(binding)
+    }
+  }
+
+  public mutating func remove(_ chord: KeyChord) throws(BindingError) {
+    guard chord != .escape else { throw BindingError.reserved }
+    bindings.removeAll { $0.chord == chord }
+  }
+
   public static func decode(_ data: Data) throws -> Self {
     let value = try JSONDecoder().decode(Self.self, from: data)
-    guard value.version == 1 else { throw BindingError.invalid }
+    guard value.version == 1 || value.version == 2 else { throw BindingError.invalid }
+    var map = Self()
+    map.bindings = []
+    var migrateDock = false
     var seen: Set<KeyChord> = []
     for binding in value.bindings {
       guard seen.insert(binding.chord).inserted else { throw BindingError.conflict }
-      var test = CommandMap()
-      test.bindings = []
-      try test.bind(binding.chord, to: binding.command)
+      if binding.chord == .escape && binding.command == .exit {
+        map.bindings.append(binding)
+      } else if value.version == 1 && (binding.chord.reserved || !binding.chord.valid) {
+        // Drop only the conflicting aliases, retaining the rest of an older custom map.
+        if binding.command == .cameraDock { migrateDock = true }
+      } else {
+        try map.bind(binding.chord, to: binding.command)
+      }
     }
-    return value
+    if map.command(for: .escape) == nil {
+      map.bindings.append(.init(chord: .escape, command: .exit))
+    }
+    if migrateDock, map.command(for: .cameraDock) == nil, map.shortcuts(for: .cameraDock).isEmpty {
+      try map.bind(.cameraDock, to: .cameraDock)
+    }
+    return map
   }
 }

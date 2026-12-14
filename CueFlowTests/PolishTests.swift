@@ -48,29 +48,34 @@ import Testing
     let main = try #require(NSApp.mainMenu)
     let file = try #require(main.items.first { $0.title == "File" }?.submenu)
     let cloudTitles = ["Save to iCloud…", "Request iCloud Download", "Refresh iCloud Status"]
-    for title in cloudTitles {
-      let item = try #require(file.items.first { $0.title == title })
-      item.target = delegate
-    }
     file.update()
-    for title in cloudTitles {
-      let item = try #require(file.items.first { $0.title == title })
-      #expect(item.isHidden)
-      #expect(!delegate.validateMenuItem(item))
-    }
+    #expect(file.items.filter { $0.title == "Open Recent" }.count <= 1)
+    for title in cloudTitles { #expect(file.items.allSatisfy { $0.title != title }) }
+    #expect(file.items.contains { $0.title == "Save a Copy…" })
     #expect(AppDelegate.showsICloudMenus("") == false)
     #expect(AppDelegate.showsICloudMenus("iCloud.com.example.cueflow"))
     let window = try #require(main.items.first { $0.title == "Window" }?.submenu)
     #expect(window.items.contains { $0.title == "Zoom" })
     #expect(window.items.contains { $0.title == "Bring All to Front" })
     let playback = try #require(main.items.first { $0.title == "Playback" }?.submenu)
-    #expect(playback.items.contains { $0.title == "Present" })
+    #expect(!playback.items.contains { $0.title == "Present" })
+    let present = try #require(main.item(withTitle: "Present")?.submenu)
+    #expect(
+      present.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "On Display", "Floating Window", "Camera Dock", "Stop Presenting",
+      ])
+    delegate.buildMenu(containerIdentifier: "iCloud.io.gamov.cueglass")
+    let configured = try #require(NSApp.mainMenu?.item(withTitle: "File")?.submenu)
+    for title in cloudTitles {
+      let item = try #require(configured.item(withTitle: title))
+      #expect(item.target === delegate && !item.isHidden)
+    }
     #expect(!playback.items.contains { $0.title == "Show / Hide Output" })
   }
 
   @Test func operatorCopySaysPresent() {
     #expect(OperatorControls.presentTabTitle == "Present")
-    #expect(OperatorControls.previewWhilePresentingTitle == "Preview while presenting")
+    #expect(OperatorControls.previewWhilePresentingTitle == "Match output mirroring and guide")
     #expect(OperatorWindowController.unnamedPresentSurface == "Present")
     #expect(
       OperatorWindowController.presentDisplayDisconnectedRetained

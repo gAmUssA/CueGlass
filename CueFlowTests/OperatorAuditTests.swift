@@ -530,3 +530,177 @@ extension OperatorAuditTests {
     #expect(VoiceFollowUIState.microphoneDenied.microphoneLabel == nil)
   }
 }
+
+extension OperatorAuditTests {
+  private func key(
+    _ window: NSWindow, _ code: UInt16, _ characters: String,
+    _ modifiers: NSEvent.ModifierFlags = []
+  ) throws -> NSEvent {
+    try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero,
+        modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, characters: characters, charactersIgnoringModifiers: characters,
+        isARepeat: false, keyCode: code))
+  }
+
+  private func waitForDismissal(_ window: NSWindow) async {
+    for _ in 0..<150 where window.attachedSheet != nil {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(window.attachedSheet == nil)
+  }
+
+  @Test func recorderOnlyCommitsOnSaveAndRefreshesBothWindows() async throws {
+    let c = makeOperator()
+    let other = makeOperator()
+    let previous = CommandRouter.map
+    defer {
+      c.close()
+      other.close()
+      CommandRouter.map = previous
+    }
+    let w = try #require(c.window)
+    w.makeKeyAndOrderFront(nil)
+    w.makeFirstResponder(c.editor)
+    CommandRouter.map = CommandMap()
+    c.recordShortcut(.toggle)
+    var sheet = try #require(w.attachedSheet as? ShortcutSheet)
+    #expect(sheet.recorder.accessibilityRole() == .button)
+    #expect(sheet.recorder.accessibilityLabel()?.contains("Play / Pause") == true)
+    #expect(!sheet.saveButton.isEnabled && sheet.cancelButton.isEnabled)
+    #expect(sheet.firstResponder === sheet.recorder)
+    sheet.recorder.keyDown(with: try key(sheet, 15, "r"))
+    #expect(sheet.message.stringValue.contains("Reverse Direction") && !sheet.saveButton.isEnabled)
+    sheet.recorder.keyDown(with: try key(sheet, 3, "f", .command))
+    #expect(sheet.message.stringValue.contains("reserved") && !sheet.saveButton.isEnabled)
+    sheet.recorder.keyDown(with: try key(sheet, 40, "k"))
+    #expect(sheet.saveButton.isEnabled)
+    #expect(CommandRouter.map.command(for: .init("k")) == nil)
+    let escape = try key(sheet, 53, "\u{1b}")
+    #expect(sheet.performKeyEquivalent(with: escape))
+    await waitForDismissal(w)
+    #expect(w.firstResponder === c.editor)
+    #expect(CommandRouter.map.command(for: .init("k")) == nil)
+    c.recordShortcut(.toggle)
+    sheet = try #require(w.attachedSheet as? ShortcutSheet)
+    let period = try key(sheet, 47, ".", .command)
+    #expect(sheet.performKeyEquivalent(with: period))
+    await waitForDismissal(w)
+    #expect(CommandRouter.map.command(for: .init(".", command: true)) == nil)
+    c.recordShortcut(.toggle)
+    sheet = try #require(w.attachedSheet as? ShortcutSheet)
+    sheet.mode.selectItem(withTitle: "Replace Space")
+    sheet.recorder.keyDown(with: try key(sheet, 40, "k"))
+    sheet.saveShortcut()
+    await waitForDismissal(w)
+    #expect(CommandRouter.map.command(for: .init("k")) == .toggle)
+    #expect(CommandRouter.map.command(for: .init("space")) == nil)
+    #expect(CommandRouter.map.command(for: .init("b")) == .toggle)
+    #expect(TourStep.play.body.contains("K plays and pauses"))
+    #expect(c.playToolbarButton?.toolTip?.contains("K") == true)
+    #expect(other.playToolbarButton?.toolTip?.contains("K") == true)
+    #expect(other.playToolbarButton?.toolTip?.contains("Space") == false)
+    try CommandRouter.install(CommandMap())
+    #expect(c.playToolbarButton?.toolTip?.contains("Space") == true)
+  }
+
+  @Test func tourKeyboardNavigationDoesNotConsumeTyping() throws {
+    let c = makeOperator()
+    defer { c.close() }
+    let w = try #require(c.window)
+    w.makeKeyAndOrderFront(nil)
+    w.makeFirstResponder(c.editor)
+    c.welcomeTourAction()
+    #expect(c.tour.currentStep == .script)
+    let forward = try key(w, 30, "]", .command)
+    let back = try key(w, 33, "[", .command)
+    let letter = try key(w, 40, "k")
+    let escape = try key(w, 53, "\u{1b}")
+    #expect(!c.handleTourKey(letter))
+    #expect(c.handleTourKey(forward))
+    #expect(c.tour.currentStep == .pace)
+    #expect(c.handleTourKey(back))
+    #expect(c.tour.currentStep == .script)
+    #expect(c.handleTourKey(escape))
+    #expect(!c.tour.isActive && w.firstResponder === c.editor)
+  }
+}
+
+extension OperatorAuditTests {
+  @Test func mainMenuTracksWindowStateWithoutRetargetingItems() async throws {
+    let oldMenu = NSApp.mainMenu
+    let oldHelp = NSApp.helpMenu
+    let oldWindows = NSApp.windowsMenu
+    let a = makeOperator()
+    let b = makeOperator("")
+    let app = AppDelegate()
+    let prefs = OperatorPreferences.shared
+    let oldStep = prefs.fineStep
+    defer {
+      prefs.fineStep = oldStep
+      app.settings?.close()
+      b.close()
+      a.close()
+      NSApp.mainMenu = oldMenu
+      NSApp.helpMenu = oldHelp
+      NSApp.windowsMenu = oldWindows
+    }
+    app.buildMenu(containerIdentifier: "")
+    let menu = try #require(NSApp.mainMenu)
+    let w = try #require(a.window)
+    let view = try #require(menu.item(withTitle: "View")?.submenu)
+    let playback = try #require(menu.item(withTitle: "Playback")?.submenu)
+    let present = try #require(menu.item(withTitle: "Present")?.submenu)
+    let file = try #require(menu.item(withTitle: "File")?.submenu)
+    // A background xctest host may never become the active application.
+    func focus(_ window: NSWindow?) {
+      app.keyWindow = { [weak window] in window }
+      app.menuNeedsUpdate(present)
+    }
+    await settle(a)
+    focus(w)
+    playback.update()
+    view.update()
+    file.update()
+    present.update()
+    #expect(!file.items.contains { $0.title.contains("iCloud") })
+    #expect(present.item(withTitle: "On Display")?.submenu?.items.isEmpty == false)
+    #expect(present.item(withTitle: "Camera Dock")?.isEnabled == true)
+    #expect(present.item(withTitle: "Stop Presenting")?.isEnabled == false)
+    #expect(playback.item(withTitle: "Stop Take")?.isEnabled == false)
+    #expect(view.item(withTitle: a.isInspectorVisible ? "Hide Inspector" : "Show Inspector") != nil)
+    b.state.inspectorTab = "text"
+    a.state.inspectorTab = "output"
+    #expect(b.state.inspectorTab == "text")
+    prefs.fineStep = 5
+    #expect(a.state.fineStep == 5 && b.state.fineStep == 5)
+    let speed = a.state.speed
+    app.faster()
+    #expect(a.state.speed == speed + 5)
+    a.execute(.slower)
+    #expect(a.state.speed == speed)
+    a.showFloating()
+    a.authoritative.driver = nil
+    await settle(a)
+    focus(try #require(a.panel?.window))
+    #expect(app.current === a)
+    present.update()
+    playback.update()
+    #expect(present.item(withTitle: "Stop Presenting")?.isEnabled == true)
+    #expect(present.item(withTitle: "Floating Window")?.state == .on)
+    #expect(playback.item(withTitle: "Stop Take")?.isEnabled == true)
+    await settle(b)
+    focus(b.window)
+    #expect(app.current === b)
+    present.update()
+    playback.update()
+    #expect(playback.item(withTitle: "Play")?.isEnabled == false)
+    #expect(present.item(withTitle: "Camera Dock")?.isEnabled == false)
+    #expect(present.item(withTitle: "Stop Presenting")?.isEnabled == false)
+    #expect(a.floating != nil)
+    app.showSettings()
+    focus(try #require(app.settings?.window))
+    #expect(app.settings?.window?.isVisible == true && app.current == nil)
+  }
+}

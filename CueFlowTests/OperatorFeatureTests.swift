@@ -2984,7 +2984,7 @@ import Testing
     let accessibilityChildren = try #require(root.accessibilityChildren() as? [NSView])
     #expect(
       accessibilityChildren.compactMap { $0.accessibilityLabel() }
-        == ["Close Camera Dock", "Play or pause", "Adjust Camera Dock"])
+        == ["Close Camera Dock", "Play", "Adjust Camera Dock"])
     #expect(controls.closeButton.accessibilityRole() == .button)
     #expect(controls.playbackButton.accessibilityRole() == .button)
     #expect(controls.adjustButton.accessibilityRole() == .popUpButton)
@@ -3028,7 +3028,7 @@ import Testing
     #expect(panel.makeFirstResponder(panel.contentView))
     let commandEvent = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(CommandRouter.route(commandEvent, window: panel, controller: c))
@@ -3060,9 +3060,8 @@ import Testing
     appDelegate.buildMenu()
     defer { NSApp.mainMenu = previousMainMenu }
     let viewMenu = try #require(
-      NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
-    let cameraDockMenuItem = try #require(
-      viewMenu.items.first { $0.title == "Camera Dock" })
+      NSApp.mainMenu?.items.first { $0.title == "Present" }?.submenu)
+
     let display = try #require(DisplayDescriptor.all().first)
     c.state.selectedDisplay = display.selectionKey
     let operatorWindow = try #require(c.window)
@@ -3074,7 +3073,7 @@ import Testing
     CommandRouter.map = CommandMap()
     let shortcut = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: operatorWindow.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(CommandRouter.route(shortcut, window: operatorWindow, controller: c))
@@ -3084,8 +3083,10 @@ import Testing
     await settle(c)
     #expect(appDelegate.current === c)
     viewMenu.update()
-    #expect(cameraDockMenuItem.isEnabled)
-    #expect(appDelegate.validateMenuItem(cameraDockMenuItem))
+    let cameraDockMenuItem = try #require(viewMenu.items.first { $0.title == "Camera Dock" })
+    #expect(!cameraDockMenuItem.isEnabled)
+    #expect(cameraDockMenuItem.state == .on)
+    #expect(!appDelegate.validateMenuItem(cameraDockMenuItem))
     #expect(c.selectedPresentationSurface == "cameraDock")
 
     c.stopPresenting()
@@ -3439,15 +3440,15 @@ import Testing
     appDelegate.buildMenu()
     defer { NSApp.mainMenu = previousMainMenu }
     let viewMenu = try #require(
-      NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
-    let cameraDockMenuItem = try #require(
-      viewMenu.items.first { $0.title == "Camera Dock" })
+      NSApp.mainMenu?.items.first { $0.title == "Present" }?.submenu)
+
     #expect(appDelegate.current == nil)
     viewMenu.update()
+    let cameraDockMenuItem = try #require(viewMenu.items.first { $0.title == "Camera Dock" })
     #expect(!cameraDockMenuItem.isEnabled)
     #expect(!appDelegate.validateMenuItem(cameraDockMenuItem))
-    for siblingItem in viewMenu.items where siblingItem !== cameraDockMenuItem {
-      #expect(appDelegate.validateMenuItem(siblingItem))
+    for item in viewMenu.items where !item.isSeparatorItem && item.submenu == nil {
+      #expect(!item.isEnabled)
     }
 
     let panel = PresentationPanel(
@@ -3457,7 +3458,7 @@ import Testing
     let documentsBefore = NSDocumentController.shared.documents.count
     let event = try #require(
       NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .control], timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "d",
         charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2))
     #expect(!CommandRouter.route(event, window: panel, controller: nil))

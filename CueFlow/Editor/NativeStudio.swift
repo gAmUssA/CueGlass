@@ -28,7 +28,7 @@ import SwiftUI
     image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
     title = ""
     bezelStyle = .texturedRounded
-    refusesFirstResponder = true
+    refusesFirstResponder = false
     toolTip = label
     setAccessibilityLabel(label)
     target = self
@@ -40,7 +40,7 @@ import SwiftUI
 }
 struct ScriptTools: View {
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -48,7 +48,7 @@ struct ScriptTools: View {
       HStack {
         if state.empty {
           Button("Open Script…") { NSDocumentController.shared.openDocument(nil) }
-          Button("Try a Sample") { controller.trySample() }
+          Button("Try a Sample") { controller?.trySample() }
             .disabled(!state.canInsertSample)
           Spacer()
         } else {
@@ -56,14 +56,14 @@ struct ScriptTools: View {
             .foregroundStyle(.secondary).monospacedDigit()
           Spacer(minLength: 6)
           if !state.active {
-            Button("Start Here") { controller.startHere() }
+            Button("Start Here") { controller?.startHere() }
               .help("Place the line at the insertion point on the guide and mark it for rehearsal.")
           } else if !state.pending {
-            Button("Return to Current Line") { controller.returnToCurrentLine() }
+            Button("Return to Current Line") { controller?.returnToCurrentLine() }
           }
           if state.hasRehearsalMark {
             Button {
-              controller.returnToMark()
+              controller?.returnToMark()
             } label: {
               Image(systemName: "bookmark.fill")
             }
@@ -121,13 +121,13 @@ struct StageReadout: View {
 }
 /// Pale notice over the page while a take holds it read-only (Quiet Studio ①/④).
 struct EditorTakeBanner: View {
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(.secondary)
       Text("Editing locked during the take").font(.system(size: 12)).lineLimit(1)
       Spacer(minLength: 8)
-      Button("Stop Take") { controller.stop() }.controlSize(.small)
+      Button("Stop Take") { controller?.stop() }.controlSize(.small)
     }
     .padding(.horizontal, 16).padding(.vertical, 8)
     .background(Color(nsColor: .systemYellow).opacity(0.12))
@@ -152,7 +152,7 @@ extension VoiceFollowUIState {
 
 struct MicrophoneStrip: View {
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
 
   var body: some View {
     if let label = state.voiceState.microphoneLabel {
@@ -162,10 +162,10 @@ struct MicrophoneStrip: View {
           .help(state.voiceMessage)
         Spacer(minLength: 0)
         if state.voiceSuspended {
-          Button("Resume") { controller.startVoiceFollow(resume: true) }
+          Button("Resume") { controller?.startVoiceFollow(resume: true) }
             .accessibilityLabel("Resume Follow Voice")
         }
-        Button("Stop Follow Voice") { controller.stopVoiceFollow() }
+        Button("Stop Follow Voice") { controller?.stopVoiceFollow() }
       }
       .controlSize(.small)
       .accessibilityElement(children: .contain)
@@ -183,20 +183,32 @@ struct MicrophoneStrip: View {
 
 struct StageFooter: View {
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
   var noticeStatus: String? { state.hasNotice ? state.status : nil }
+  private var paceHint: String {
+    func step(_ up: PlaybackCommand, _ down: PlaybackCommand, _ size: Double) -> String? {
+      guard let more = CommandRouter.map.shortcuts(for: up).first,
+        let less = CommandRouter.map.shortcuts(for: down).first
+      else { return nil }
+      return "\(more.label) \(less.label)  ±\(Int(size))"
+    }
+    return [
+      step(.faster, .slower, state.fineStep), step(.jumpFaster, .jumpSlower, state.jumpStep),
+      "Scroll to scrub and pause",
+    ].compactMap { $0 }.joined(separator: "   ·   ")
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Text("Speed").font(.system(size: 11))
         Image(systemName: "tortoise").foregroundStyle(.secondary)
         Slider(
-          value: Binding(get: { state.speed }, set: { controller.setSpeed($0) }),
+          value: Binding(get: { state.speed }, set: { controller?.setSpeed($0) }),
           in: 2...max(10, state.maximum)
         ).accessibilityLabel("Reading pace in lines per minute")
         Image(systemName: "hare").foregroundStyle(.secondary)
         TextField(
-          "LPM", value: Binding(get: { state.speed }, set: { controller.setSpeed($0) }),
+          "LPM", value: Binding(get: { state.speed }, set: { controller?.setSpeed($0) }),
           format: .number.precision(.fractionLength(1))
         ).textFieldStyle(.roundedBorder).frame(width: 54)
         Text("lpm").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -213,7 +225,7 @@ struct StageFooter: View {
         HStack {
           Text("Calibration pattern").font(.headline)
           Spacer()
-          Button("Done") { controller.endCalibration() }
+          Button("Done") { controller?.endCalibration() }
         }
       }
       if state.voiceState.microphoneLabel != nil {
@@ -242,31 +254,49 @@ struct StageFooter: View {
           }
           Spacer()
           if state.pending {
-            Button("Load") { controller.loadLatest() }.disabled(state.running)
+            Button("Load") { controller?.loadLatest() }.disabled(state.running)
               .accessibilityLabel("Load Latest")
           } else if state.blockedByOtherScript {
-            Button("Show Active Script") { controller.showActiveScript() }.controlSize(.small)
+            Button("Show Active Script") { controller?.showActiveScript() }.controlSize(.small)
           } else if state.active && !state.running {
-            Button(state.action.rawValue) { controller.toggle() }.controlSize(.small)
+            Button(state.action.rawValue) { controller?.toggle() }.controlSize(.small)
           }
         }.padding(10).background(
           RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.1))))
       }
-      Text(
-        "↑ ↓ fine \(Int(state.fineStep)) lpm · ⇧↑ ⇧↓ jump \(Int(state.jumpStep)) lpm · scroll over stage to scrub (pauses)"
-      )
-      .font(.body).foregroundStyle(.secondary)
-      .opacity(state.secondaryControlsHidden ? 0 : 1)
+      Text(paceHint)
+        .font(.body).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .help("Click the preview to use pace shortcuts. Steps are in lines per minute.")
+        .opacity(state.secondaryControlsHidden ? 0 : 1)
     }.padding(16).foregroundStyle(.primary).environment(\.colorScheme, .dark)
   }
 }
 @MainActor enum CommandRouter {
   static var map = CommandMap()
+  static func applyShortcut(_ chord: KeyChord?, to item: NSMenuItem) {
+    guard let chord, chord.command else { return }
+    let special: [String: Int] = [
+      "up": NSUpArrowFunctionKey, "down": NSDownArrowFunctionKey,
+      "left": NSLeftArrowFunctionKey, "right": NSRightArrowFunctionKey,
+      "pagedown": NSPageDownFunctionKey, "pageup": NSPageUpFunctionKey,
+      "home": NSHomeFunctionKey, "end": NSEndFunctionKey,
+    ]
+    var flags: NSEvent.ModifierFlags = [.command]
+    if chord.option { flags.insert(.option) }
+    if chord.shift { flags.insert(.shift) }
+    if chord.control { flags.insert(.control) }
+    let key = special[chord.key].flatMap { UnicodeScalar($0).map(String.init) } ?? chord.key
+    guard key.count == 1 else { return }
+    item.keyEquivalent = key
+    item.keyEquivalentModifierMask = flags
+  }
+
   static func chord(_ event: NSEvent) -> KeyChord {
     let keys: [UInt16: String] = [
       49: "space", 126: "up", 125: "down", 123: "left", 124: "right", 116: "pageup",
-      121: "pagedown", 115: "home", 53: "escape",
+      121: "pagedown", 115: "home", 119: "end", 53: "escape", 48: "tab", 36: "return", 76: "return",
     ]
     var key = keys[event.keyCode] ?? event.charactersIgnoringModifiers?.lowercased() ?? ""
     if let special = event.specialKey {
@@ -280,6 +310,9 @@ struct StageFooter: View {
       case .home: key = "home"
       default: break
       }
+    }
+    if let scalar = key.unicodeScalars.first, (0xF704...0xF717).contains(scalar.value) {
+      key = "f" + String(scalar.value - 0xF704 + 1)
     }
     let flags = event.modifierFlags
     return KeyChord(
@@ -299,23 +332,36 @@ struct StageFooter: View {
       controller.hideOutput()
       return true
     }
+    if window.firstResponder is ActionButton, ["space", "return"].contains(chord.key) {
+      return false
+    }
     guard OperatorWindow.acceptsTransport(window.firstResponder),
       let command = map.command(for: chord)
     else { return false }
     controller.execute(command)
     return true
   }
+  static let didChange = Notification.Name("CueGlassCommandMapDidChange")
+  private static var loaded = false
   static func load() {
+    guard !loaded else { return }
+    loaded = true
     guard let data = UserDefaults.standard.data(forKey: "commandMap") else { return }
     do { map = try CommandMap.decode(data) } catch let error as NSError {
       NSApp.presentError(error)
     }
   }
-  static func save() throws {
-    let data = try JSONEncoder().encode(map)
+  static func install(_ next: CommandMap) throws {
+    let data = try JSONEncoder().encode(next)
+    map = try CommandMap.decode(data)
     if ProcessInfo.processInfo.environment["CUEFLOW_EPHEMERAL"] != "1" {
       UserDefaults.standard.set(data, forKey: "commandMap")
     }
+    NotificationCenter.default.post(name: didChange, object: nil)
+  }
+
+  static func help(for command: PlaybackCommand, action: String? = nil) -> String {
+    ([action ?? command.title] + map.shortcuts(for: command).map(\.label)).joined(separator: " · ")
   }
 }
 

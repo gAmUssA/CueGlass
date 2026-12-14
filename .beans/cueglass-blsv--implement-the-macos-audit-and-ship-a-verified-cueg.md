@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-12-14T12:56:38Z
-updated_at: 2026-12-14T13:25:09Z
+updated_at: 2026-12-14T13:46:19Z
 ---
 
 User requested all findings in cueglass-noxv and a TestFlight build for hardware and user trials.
@@ -13,7 +13,7 @@ User requested all findings in cueglass-noxv and a TestFlight build for hardware
 - [x] Verify signing, App Store Connect, version and build baseline.
 - [x] Fix and verify B01–B06 with the six linked bug records.
 - [x] Implement and verify B07–B13, rehearsal, timing and countdown.
-- [ ] Implement and verify B14–B21, ownership, shortcuts and presentation.
+- [x] Implement and verify B14–B21, ownership, shortcuts and presentation.
 - [ ] Implement and verify B22–B27 and A01–A06, readability, focus, import and layout.
 - [ ] Validate workflow improvements, long-script preparation and regression matrix.
 - [ ] Record ADR changes, user docs, version, What to Test and hardware test guidance.
@@ -23,3 +23,5 @@ User requested all findings in cueglass-noxv and a TestFlight build for hardware
 The owner authorized TestFlight distribution to Internal, Friends and Public Beta, matching build 6.
 
 B14–16, B21, B25 and B26. Added explicit, confirmed Dock return and a safe stop, pre-exposure disclosure, microphone indicators on both control surfaces and recoverable controls. Verified 116 native operator tests, 62 operator/voice tests, local window flags and simulated speech-state renders. Physical microphone behavior remains a hardware check.
+
+B17–20 and keyboard portions of B23/A04. Unified Present commands, removed duplicate Recents, gated cloud commands, restored native Settings and protected editing shortcuts and Escape. Covered the foreground and background ownership paths, migration, aliases, recorder and tour. A window-close test caught a deferred SwiftUI callback to a released controller. Changed hosted views to use weak references. Full native suite passed 214 tests, core passed 143. The subsequent 22-test operator rerun passed alongside a deliberate failing import regression.

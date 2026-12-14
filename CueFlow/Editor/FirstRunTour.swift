@@ -10,20 +10,20 @@ enum TourStep: CaseIterable {
     case .script: "Welcome to CueGlass"
     case .pace: "Set your pace"
     case .play: "Play in the preview"
-    case .present: "Show it to your audience"
+    case .present: "Put the words near your camera"
     }
   }
 
-  var body: String {
+  @MainActor var body: String {
     switch self {
     case .script:
-      "Type or paste your script here, or open a TXT or RTF file with File ▸ Open (⌘O). You can also drop a file onto this window."
+      "Type or paste your script here. Drop a TXT or RTF file into the script, or choose File ▸ Open (⌘O). Try a Sample inserts text you can edit."
     case .pace:
       "Choose how fast the script moves, in lines per minute. Drag the slider or type a number. You can change it while it plays."
     case .play:
-      "Press Play to start. Space also plays and pauses once you click outside the script text. Editing is locked while a take is playing."
+      "Press Play to start. \(CommandRouter.map.shortcuts(for: .toggle).first?.label ?? "The Play button") plays and pauses with the preview focused. Editing stays locked while paused. Choose Stop Take to edit."
     case .present:
-      "Present sends the prompt to a display, a floating window, or the Camera Dock under the notch. Press Esc to stop presenting. Replay this tour any time from Help ▸ Welcome Tour."
+      "Use Present to choose a display, Floating Window or Camera Dock. Escape stops presenting and keeps your place. Replay this tour from Help ▸ Welcome Tour."
     }
   }
 
@@ -65,13 +65,13 @@ struct TourStepView: View {
       Text(step.body).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
       Text("\(index + 1) of \(count)").font(.caption).foregroundStyle(.secondary)
       HStack {
-        Button("Skip Tour", action: onSkip).buttonStyle(.borderless).focusable(false)
+        Button("Skip Tour", action: onSkip).buttonStyle(.borderless).help("Skip Tour (Escape)")
         Spacer()
-        if index > 0 { Button("Back", action: onBack).focusable(false) }
+        if index > 0 { Button("Back", action: onBack).keyboardShortcut("[", modifiers: .command) }
         if index + 1 < count {
-          Button("Next", action: onNext).focusable(false)
+          Button("Next", action: onNext).keyboardShortcut("]", modifiers: .command)
         } else {
-          Button("Done", action: onDone).focusable(false)
+          Button("Done", action: onDone).keyboardShortcut("]", modifiers: .command)
         }
       }
     }
@@ -142,6 +142,21 @@ struct TourStepView: View {
     index = 0
     isActive = true
     showCurrent()
+  }
+
+  func refreshHints() {
+    if isActive, currentStep == .play { showCurrent() }
+  }
+
+  func handleKey(_ event: NSEvent) -> Bool {
+    guard isActive else { return false }
+    switch CommandRouter.chord(event) {
+    case .escape: end()
+    case .init("]", command: true): next()
+    case .init("[", command: true): back()
+    default: return false
+    }
+    return true
   }
 
   func next() {
@@ -249,6 +264,17 @@ struct TourStepView: View {
   }
 
   private func show(_ step: TourStep, from anchor: NSView) {
+    // The operator may have moved to a field between steps. Its shared field editor
+    // can detach while AppKit is installing the next popover.
+    let prior = controller?.window?.firstResponder
+    let field = (prior as? NSTextView).flatMap {
+      $0.isFieldEditor ? $0.delegate as? NSControl : nil
+    }
+    if let prior, let window = controller?.window,
+      !responderWasTakenByPopover(window), prior !== window
+    {
+      savedResponder = prior
+    }
     let steps = TourStep.allCases
     let position = steps.firstIndex(of: step) ?? 0
     let host = TourContentController(
@@ -270,7 +296,13 @@ struct TourStepView: View {
     testingInstallStolenResponder?()
     // Restore the editor only when the popover took the responder. A control
     // the operator moved to, such as the pace field, keeps focus.
-    keepSavedResponder()
+    if let field, let window = controller?.window, field.window === window,
+      window.firstResponder !== prior
+    {
+      window.makeFirstResponder(field)
+    } else {
+      keepSavedResponder()
+    }
   }
 
   private func keepSavedResponder() {

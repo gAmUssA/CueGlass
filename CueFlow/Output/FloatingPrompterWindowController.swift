@@ -870,32 +870,33 @@ enum PrompterPlacement: Equatable {
 
 struct FloatingGrip: View {
   @ObservedObject var state: OperatorState
-  unowned let controller: OperatorWindowController
+  weak var controller: OperatorWindowController?
   var body: some View {
     VStack(spacing: 2) {
       HStack {
         Button {
-          controller.hideOutput()
+          controller?.hideOutput()
         } label: {
           Image(systemName: "xmark")
         }.help("Stop Presenting · Escape").accessibilityLabel("Stop presenting")
         Image(systemName: "line.3.horizontal")
         Slider(value: $state.floatingOpacity, in: 0.3...1).onChange(of: state.floatingOpacity) {
-          controller.updateFloatingOptions()
-          controller.saveOperatorPreferences()
+          controller?.updateFloatingOptions()
+          OperatorPreferences.store(state.floatingOpacity, key: "floatingOpacity")
         }.accessibilityLabel("Whole window opacity")
         Button {
-          controller.state.horizontal.toggle()
-          controller.reflect()
+          controller?.state.horizontal.toggle()
+          controller?.reflect()
         } label: {
           Image(systemName: "arrow.left.and.right")
         }.accessibilityLabel("Reflect horizontally")
         Button {
-          controller.toggle()
+          controller?.toggle()
         } label: {
           Image(systemName: state.running ? "pause.fill" : "play.fill")
           Text(state.running ? "Pause" : "Resume").font(.system(size: 11, weight: .medium))
-        }.accessibilityLabel("Play or Pause · Space")
+        }.accessibilityLabel(state.action.rawValue).help(
+          CommandRouter.help(for: .toggle, action: state.action.rawValue))
       }.buttonStyle(.borderless).controlSize(.small).frame(height: 28).padding(.horizontal, 6)
       if !state.contrastWarning.isEmpty { Text(state.contrastWarning).font(.caption2).lineLimit(2) }
     }.foregroundStyle(.primary)
@@ -908,7 +909,7 @@ struct FloatingGrip: View {
   static let adjustAccessibilityLabel = "Adjust Camera Dock"
 
   let state: OperatorState
-  unowned let controller: OperatorWindowController
+  let controller: OperatorWindowController
 
   var canPlay: Bool {
     controller.session.snapshot != nil || controller.script.hasReadableSource
@@ -918,9 +919,12 @@ struct FloatingGrip: View {
       let status = controller.state.cameraDockReady ? "Ready" : state.running ? "Playing" : "Paused"
       return "\(status) · camera may be on another display"
     }
-    if state.voiceActive && !state.voiceMessage.isEmpty { return state.voiceMessage }
+    if let microphone = state.voiceState.microphoneLabel { return microphone }
     if controller.state.cameraDockReady {
-      return canPlay ? "Ready · Space to play" : "Ready"
+      guard canPlay, let shortcut = CommandRouter.map.shortcuts(for: .toggle).first else {
+        return "Ready"
+      }
+      return "Ready · \(shortcut.label) to play"
     }
     if state.running { return "Playing" }
     if controller.session.snapshot?.attributed.string.trimmingCharacters(
@@ -929,7 +933,9 @@ struct FloatingGrip: View {
     .isEmpty == true {
       return "Ready"
     }
-    return controller.session.state == .idle ? "Ready" : "Paused · Space to resume"
+    if controller.session.state == .idle { return "Ready" }
+    guard let shortcut = CommandRouter.map.shortcuts(for: .toggle).first else { return "Paused" }
+    return "Paused · \(shortcut.label) to \(state.action.rawValue.lowercased())"
   }
 }
 
@@ -962,10 +968,10 @@ struct FloatingGrip: View {
 
     configure(
       closeButton, symbol: "xmark", label: CameraDockGrip.closeAccessibilityLabel,
-      help: "Return to the previous presentation surface · Escape", action: #selector(closeDock))
+      help: "Stop Presenting · Escape", action: #selector(closeDock))
     configure(
       playbackButton, symbol: "play.fill", label: CameraDockGrip.playbackAccessibilityLabel,
-      help: "Play or pause · Space", action: #selector(togglePlayback))
+      help: CommandRouter.help(for: .toggle), action: #selector(togglePlayback))
     configureAdjustMenu()
 
     statusLabel.font = .systemFont(ofSize: 10, weight: .medium)
@@ -1098,9 +1104,13 @@ struct FloatingGrip: View {
     let grip = CameraDockGrip(state: controller.state, controller: controller)
     statusLabel.stringValue = grip.statusText
     playbackButton.isEnabled = grip.canPlay
+    let action = controller.state.action
     playbackButton.image = NSImage(
-      systemSymbolName: controller.state.running ? "pause.fill" : "play.fill",
-      accessibilityDescription: CameraDockGrip.playbackAccessibilityLabel)
+      systemSymbolName: action.symbol, accessibilityDescription: action.rawValue)
+    playbackButton.setAccessibilityLabel(action.rawValue)
+    let help = CommandRouter.help(for: .toggle, action: action.rawValue)
+    playbackButton.toolTip = help
+    playbackButton.setAccessibilityHelp(help)
     collapseItem?.isEnabled = controller.cameraDock?.dockStyle == .attached
   }
 
